@@ -2,7 +2,7 @@ FROM jellyfin/jellyfin:12.3.0@sha256:2038fe038ab3876a80f6e7b7e0aef6607b032c7dc0c
 FROM mcr.microsoft.com/dotnet/sdk:10.0@sha256:bef136a371963aaa46ec97882845ef6f54dec15728bb4b128b1c2a400ffbc9b4 AS dotnet
 RUN dotnet tool install --tool-path /opt/sharpfuzz SharpFuzz.CommandLine --version 2.2.0
 
-FROM gcr.io/oss-fuzz-base/base-builder@sha256:1f9cf74bc3d7029b528494542f9d9851b256dceed38d3f420989434dc5ae0760
+FROM gcr.io/oss-fuzz-base/base-builder@sha256:ef1a4280f887012c6ddd016b51e4452455902aacb2bb0f5d33ff03b9f17be0dd
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1 PATH=/usr/share/dotnet:/opt/sharpfuzz:$PATH
 COPY --from=dotnet /usr/share/dotnet /usr/share/dotnet
 COPY --from=dotnet /opt/sharpfuzz /opt/sharpfuzz
