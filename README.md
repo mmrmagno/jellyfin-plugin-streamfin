@@ -45,7 +45,7 @@ It works on TV apps too. It started as AniFin (anime only) and grew into StreamF
 - Popular songs, albums and artists from Deezer's charts. Artist, album and song search.
 - Albums open with numbered tracks. Artists show their top tracks, albums and singles.
 - Starred, Recently played and Playlists folders. Lyrics from [LRCLIB](https://lrclib.net), synced where they exist.
-- Every user can import playlists from Spotify, YouTube Music, Deezer, a song list or a CSV export (see below).
+- Every user can import playlists from Spotify, Apple Music, YouTube Music, Deezer, a song list or a CSV export (see below).
 - **Your year in music**: your most played songs, artists and albums of each year, with minutes and play counts.
   Subsonic apps get the top songs as a playlist. Plays are counted from the moment you install this version.
 - Played songs are kept on the server (4 GB by default) so replays and skips are instant.
@@ -123,14 +123,19 @@ signed in to Jellyfin, and paste:
   and paste. There is no limit.
 - **A YouTube or YouTube Music playlist link.** Needs the YouTube source switched on under Music.
 - **A Deezer playlist link.**
+- **An Apple Music playlist or album link.** Apple's own playlists, and your own once shared (Share, then Copy Link).
+  Apple shares the first 300 songs of a playlist this way.
 - **A song list or CSV.** "Artist - Title", one per line, or a CSV from Exportify, TuneMyMusic or Soundiiz.
 - **Spotify's data export.** `Playlist1.json` (your playlists) or `YourLibrary.json` (Liked Songs) from "Download your
   data".
+- **The Music app's export.** On a Mac (or in iTunes), File > Library > Export Playlist, as XML or as text. This has no
+  song limit, and an Export Library file lists every playlist in it.
 
 Songs are matched by ISRC where the source gives one, otherwise by title, artist and length. The playlist shows up under
 Music > Playlists and in Subsonic apps, and the page lists songs it could not find. A playlist imported from a link can
-be imported again later, which updates it in place. Pasting a playlist link into Jellyfin's search imports it too, for
-TV and phone apps. An administrator can switch import, or just Spotify links, off in the settings.
+be imported again later, which updates it in place; importing the same link a second time does the same. Pasting a
+playlist link into Jellyfin's search imports it too, for TV and phone apps. An administrator can switch import, or just
+Spotify links, off in the settings.
 
 ## Music apps (Subsonic)
 

@@ -36,7 +36,8 @@ public sealed class ImportGuardAttribute : ActionFilterAttribute
 [Route("StreamFin/Import")]
 public sealed class ImportController(PlaylistImport importer, MusicLibraryStore store, IAuthorizationContext authorization) : ControllerBase
 {
-    private const int TextLimit = 1_000_000;
+    // The Music app's text export has some 30 columns per song, so 2000 songs can take a few million characters.
+    private const int TextLimit = 3_000_000;
 
     private async Task<Guid?> UserAsync()
     {
@@ -77,8 +78,9 @@ public sealed class ImportController(PlaylistImport importer, MusicLibraryStore 
         catch (ProviderException ex) { return Problem(ex); }
     }
 
-    // A Spotify data export (Playlist1.json or YourLibrary.json), read in the browser and sent as text.
-    [Authorize, HttpPost("Export"), RequestSizeLimit(16_000_000)]
+    // An export file read in the browser and sent as text: Spotify's (Playlist1.json, YourLibrary.json) or the Music
+    // app's XML (Export Playlist or Export Library).
+    [Authorize, HttpPost("Export"), RequestSizeLimit(32_000_000)]
     public async Task<ActionResult> Export([FromBody] ImportExportRequest request)
     {
         if (await UserAsync() is not { } user) return Forbid();
@@ -86,6 +88,7 @@ public sealed class ImportController(PlaylistImport importer, MusicLibraryStore 
         try { return Ok(importer.ReadExport(user, request.Text ?? "").Select((list, index) => new { Index = index, list.Name, Songs = list.Tracks.Count })); }
         catch (ProviderException ex) { return Problem(ex); }
         catch (System.Text.Json.JsonException) { return Problem(new ProviderException("This file is not valid JSON. Use Playlist1.json or YourLibrary.json from Spotify's export.")); }
+        catch (System.Xml.XmlException) { return Problem(new ProviderException("This file is not valid XML. In the Music app use File > Library > Export Playlist and pick XML.")); }
     }
 
     [Authorize, HttpPost("Export/{index:int}")]

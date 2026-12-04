@@ -954,6 +954,25 @@ if (args.Contains("--provider-live"))
     var mix = await radio.RadioAsync(daft.Id, 30, default);
     Check(mix.Count >= 10 && mix.SelectMany(t => t.Artists.Take(1)).Select(a => a.Id).Distinct().Count() >= 3, "live radio mixes the artist with similar ones from the catalog");
 }
+if (args.Contains("--import-live"))
+{
+    using var http = new SafeHttp();
+    async Task<(string Name, List<ImportTrack> Tracks, bool More)> AppleAsync(string link)
+    {
+        var (kind, reference) = ImportReaders.Detect(link);
+        Check(kind == ImportKind.AppleMusic, "live Apple Music link recognised: " + link);
+        return ImportReaders.ParseAppleMusic(await http.TextAsync(new Uri("https://music.apple.com/" + reference), default, open: true));
+    }
+    var todays = await AppleAsync("https://music.apple.com/us/playlist/todays-todays/pl.f4d106fed2bd41149aaacabb233eb5eb");
+    Check(todays.Tracks.Count >= 20 && todays.Tracks.All(t => t.Artist.Length > 0 && t.DurationMs > 0 && t.Album is not null) && !todays.More, "live Apple Music editorial playlist: every song has artist, album and length");
+    var shared = await AppleAsync("https://music.apple.com/mx/playlist/banshee-on-the-moors/pl.u-xlyNJ23upBeE6Z");
+    Check(shared.Tracks.Count > 10 && shared.Name.Length > 0, "live Apple Music shared user playlist");
+    var abbey = await AppleAsync("https://music.apple.com/us/album/abbey-road-remastered/1441164426");
+    Check(abbey.Tracks.Count is 17 or 18 && abbey.Tracks.All(t => t.Album == abbey.Name && t.Artist == "The Beatles"), "live Apple Music album");
+    var long300 = await AppleAsync("https://music.apple.com/us/playlist/10-years-of-apple-music-top-songs/pl.c125e4b2998a4015abbe6b9ae90d5479");
+    Check(long300.Tracks.Count == 300 && long300.More, "live Apple Music long playlist: the first 300 songs, and it says there are more");
+    Console.WriteLine($"Live Apple Music: {todays.Name} {todays.Tracks.Count}, {shared.Name} {shared.Tracks.Count}, {abbey.Name} {abbey.Tracks.Count}, long {long300.Tracks.Count}");
+}
 if (args.Contains("--hls-live"))
 {
     using var http = new SafeHttp();

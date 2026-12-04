@@ -39,15 +39,17 @@ public static class ImportPage
           <section class="card">
             <h2>Paste</h2>
             <label for="text">A playlist link, songs copied from Spotify, or a song list</label>
-            <textarea id="text" spellcheck="false" placeholder="https://open.spotify.com/playlist/...&#10;or one song per line: Artist - Title"></textarea>
+            <textarea id="text" spellcheck="false" placeholder="https://open.spotify.com/playlist/...&#10;https://music.apple.com/us/playlist/...&#10;or one song per line: Artist - Title"></textarea>
             <label for="name">Playlist name (optional)</label>
             <input type="text" id="name" maxlength="200" autocomplete="off">
             <div class="row"><button id="go" type="button">Import</button><span id="kind" class="muted small"></span></div>
           </section>
           <section class="card">
-            <h2>Spotify export file</h2>
+            <h2>Export file</h2>
+            <p class="muted small">From the Music app on a Mac or iTunes: File &gt; Library &gt; Export Playlist, as XML or as text. A whole library export (Export Library) lists every playlist in it.</p>
             <p class="muted small">From Spotify's "Download your data": <code>Playlist1.json</code> holds your playlists, <code>YourLibrary.json</code> your Liked Songs.</p>
-            <input type="file" id="file" accept=".json,application/json">
+            <p class="muted small">A CSV from Exportify, TuneMyMusic or Soundiiz works here too.</p>
+            <input type="file" id="file" accept=".json,.xml,.txt,.csv,.tsv,application/json,text/xml,application/xml,text/plain,text/csv">
             <ul id="exportLists" class="lists"></ul>
           </section>
           <section id="progress" class="card" hidden>
@@ -68,6 +70,7 @@ public static class ImportPage
               <dt>Songs copied in the Spotify app</dt><dd>Open any playlist (private ones and Liked Songs too), press Ctrl+A then Ctrl+C (Cmd on a Mac), and paste. No limit.</dd>
               <dt>A YouTube or YouTube Music playlist link</dt><dd id="ytHelp">Needs YouTube switched on in the StreamFin settings.</dd>
               <dt>A Deezer playlist link</dt><dd>Public playlists. Songs are matched exactly.</dd>
+              <dt>An Apple Music playlist or album link</dt><dd>Apple's playlists, and your own once shared: in the Music app open the playlist, choose Share (or "…" then Share), then Copy Link. Apple shares the first 300 songs of a playlist this way; for a longer one use an export file from the Music app.</dd>
               <dt>A song list or CSV</dt><dd>"Artist - Title", one per line, or a CSV from Exportify, TuneMyMusic or Soundiiz.</dd>
             </dl>
             <p class="muted small">A playlist imported from a link can be imported again later; that updates it in place.</p>
@@ -99,7 +102,7 @@ public static class ImportPage
             return data;
           }
           function kindOf(text) {
-            const t = text.trim(); if (!t) return '';
+            const t = text.replace(/\r\n?/g, '\n').trim(); if (!t) return '';
             const lines = t.split('\n').filter(l => l.trim());
             const tracks = lines.filter(l => /spotify\.com\/(intl-[a-z-]+\/)?track\/|spotify:track:/i.test(l)).length;
             if (tracks && tracks >= lines.length / 2) return tracks + ' Spotify songs';
@@ -107,6 +110,9 @@ public static class ImportPage
             if (lines.length === 1 && /spotify\.com\/(intl-[a-z-]+\/)?playlist\/|spotify:playlist:/i.test(t)) return 'Spotify playlist';
             if (lines.length === 1 && /youtu(\.be|be\.com)\/.*[?&]list=/i.test(t)) return 'YouTube playlist';
             if (lines.length === 1 && /deezer\.com\/([a-z]{2}\/)?playlist\//i.test(t)) return 'Deezer playlist';
+            if (lines.length === 1 && /music\.apple\.com\/[a-z]{2}\/playlist\//i.test(t)) return 'Apple Music playlist';
+            if (lines.length === 1 && /music\.apple\.com\/[a-z]{2}\/album\//i.test(t)) return /[?&]i=\d/.test(t) ? 'One song of an Apple Music album: copy the album or playlist link instead' : 'Apple Music album';
+            if (lines.length >= 2 && /\t/.test(lines[0]) && /(^|\t)name\t/i.test(lines[0])) return (lines.length - 1) + ' songs from a Music app export';
             return lines.length + (lines.length === 1 ? ' line' : ' lines');
           }
           let polling = null;
@@ -154,15 +160,31 @@ public static class ImportPage
           }
           $('text').addEventListener('input', () => { $('kind').textContent = kindOf($('text').value); });
           $('go').addEventListener('click', () => {
-            if ($('text').value.length > 1000000) { $('progress').hidden = false; $('progressName').textContent = 'Not imported'; $('progressText').className = 'bad'; $('progressText').textContent = 'That is too much text. Import at most 2000 songs at a time.'; return; }
+            if ($('text').value.length > 3000000) { $('progress').hidden = false; $('progressName').textContent = 'Not imported'; $('progressText').className = 'bad'; $('progressText').textContent = 'That is too much text. Import at most 2000 songs at a time.'; return; }
             start(() => call('Start', 'POST', { Text: $('text').value, Name: $('name').value }));
           });
+          // The Music app writes its text export as UTF-16 with a byte order mark; a browser's file.text() would read it as UTF-8.
+          async function readText(file) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const encoding = bytes[0] === 0xFF && bytes[1] === 0xFE ? 'utf-16le' : bytes[0] === 0xFE && bytes[1] === 0xFF ? 'utf-16be' : 'utf-8';
+            return new TextDecoder(encoding).decode(bytes);
+          }
           $('file').addEventListener('change', async () => {
             const file = $('file').files[0]; const box = $('exportLists'); box.replaceChildren();
             if (!file) return;
-            if (file.size > 6 * 1024 * 1024) { const li = document.createElement('li'); li.className = 'bad'; li.textContent = 'This file is larger than 6 MB.'; box.append(li); return; }
+            if (file.size > 12 * 1024 * 1024) { const li = document.createElement('li'); li.className = 'bad'; li.textContent = 'This file is larger than 12 MB. Export a single playlist instead.'; box.append(li); return; }
             try {
-              const lists = await call('Export', 'POST', { Text: await file.text() });
+              const text = await readText(file);
+              const start = text.trimStart()[0];
+              // A song list (the Music app's text export, a CSV) goes into the box above, to check and import like a paste.
+              if (start !== '<' && start !== '{' && start !== '[') {
+                $('text').value = text; $('name').value = file.name.replace(/\.[a-z0-9]{1,4}$/i, '').slice(0, 200);
+                $('kind').textContent = kindOf($('text').value);
+                const li = document.createElement('li'); li.className = 'muted'; li.textContent = 'The songs are in the box above. Check the name and press Import.'; box.append(li);
+                $('text').scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+              }
+              const lists = await call('Export', 'POST', { Text: text });
               lists.forEach(l => {
                 const li = document.createElement('li'); const label = document.createElement('div');
                 label.textContent = l.Name + ' (' + l.Songs + ' songs)';
