@@ -117,8 +117,9 @@ JELLYFIN_TOKEN=<key> python3 scripts/web-icon.py --url https://your.jellyfin --c
 Any user StreamFin is turned on for can open `https://your.jellyfin/StreamFin/Import` in a browser where they are
 signed in to Jellyfin, and paste:
 
-- **A Spotify playlist or album link.** Any public one, including playlists you follow and ones Spotify made. Spotify
-  shares the first 100 songs of a playlist this way.
+- **A Spotify playlist or album link.** Any public one, including playlists you follow and ones Spotify made, up to
+  2000 songs. Past the first 100, StreamFin reads the playlist the way Spotify's web player does; if Spotify stops
+  allowing that, it imports the first 100 and says how many were left out.
 - **Songs copied in the Spotify app.** Open any playlist, private ones and Liked Songs too, press Ctrl+A then Ctrl+C,
   and paste. There is no limit.
 - **A YouTube or YouTube Music playlist link.** Needs the YouTube source switched on under Music.

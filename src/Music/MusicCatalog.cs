@@ -206,12 +206,23 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
     // within three seconds; without a length to compare, title and artist alone. Explicit copies first.
     public static MusicTrack? BestMatch(string title, string artist, int? durationMs, IEnumerable<MusicTrack> candidates)
     {
-        static string Plain(string text) => MusicAudio.Normalize(Regex.Replace(text, @"\s*[(\[]\s*(?:feat\.?|ft\.?|with|remaster(?:ed)?[^)\]]*|\d{4} remaster[^)\]]*)[^)\]]*[)\]]", "",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Split(" - ")[0]);
-        var (wantTitle, wantArtist) = (Plain(title), MusicAudio.Normalize(artist));
-        return candidates.Where(c => Plain(c.Title) == wantTitle && c.Artists.Any(a => MusicAudio.Normalize(a.Name) == wantArtist)
+        var want = PlainTitle(title);
+        return candidates.Where(c => PlainTitle(c.Title) == want && SameArtist(artist, c.Artists)
                 && (durationMs is null || c.DurationMs is null || Math.Abs(c.DurationMs.Value - durationMs.Value) <= 3000))
             .OrderByDescending(c => c.Explicit).ThenBy(c => durationMs is int d && c.DurationMs is int x ? Math.Abs(x - d) : int.MaxValue).FirstOrDefault();
+    }
+
+    // Titles as one song: accents, case, punctuation, "(feat. ...)", "(Remastered)" and anything after " - " aside.
+    public static bool SameTitle(string a, string b) => PlainTitle(a) == PlainTitle(b);
+    private static string PlainTitle(string text) => MusicAudio.Normalize(Regex.Replace(text, @"\s*[(\[]\s*(?:feat\.?|ft\.?|with|remaster(?:ed)?[^)\]]*|\d{4} remaster[^)\]]*)[^)\]]*[)\]]", "",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)).Split(" - ")[0]);
+
+    // The same artist, spaces aside ("宮﨑 歩" and "宮﨑歩"), or one of several credited as one name ("I.ADORE/R01").
+    public static bool SameArtist(string wanted, IEnumerable<MusicArtistRef> artists)
+    {
+        static string Key(string name) => MusicAudio.Normalize(name).Replace(" ", "", StringComparison.Ordinal);
+        var want = Key(wanted);
+        return want.Length > 0 && artists.Any(a => Key(a.Name) == want || a.Name.Contains('/') && a.Name.Split('/').Any(part => Key(part) == want));
     }
 
     public async Task<MusicTrack> TrackAsync(string releaseId, string trackId, CancellationToken ct)

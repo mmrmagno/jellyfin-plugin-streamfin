@@ -66,7 +66,7 @@ public static class ImportPage
           <section class="card">
             <h2>What you can paste</h2>
             <dl class="small">
-              <dt>A Spotify playlist or album link</dt><dd>Any public one, including playlists you follow and ones Spotify made. Spotify shares the first 100 songs of a playlist this way.</dd>
+              <dt>A Spotify playlist or album link</dt><dd>Any public one, including playlists you follow and ones Spotify made, up to 2000 songs.</dd>
               <dt>Songs copied in the Spotify app</dt><dd>Open any playlist (private ones and Liked Songs too), press Ctrl+A then Ctrl+C (Cmd on a Mac), and paste. No limit.</dd>
               <dt>A YouTube or YouTube Music playlist link</dt><dd id="ytHelp">Needs YouTube switched on in the StreamFin settings.</dd>
               <dt>A Deezer playlist link</dt><dd>Public playlists. Songs are matched exactly.</dd>

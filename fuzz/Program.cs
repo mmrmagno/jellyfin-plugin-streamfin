@@ -380,6 +380,9 @@ static class Targets
         Guard(() => Songs(ImportReaders.ParseCsv(text), "CSV"));
         Guard(() => Songs(ImportReaders.ParseYouTube(text).Tracks, "YouTube listing"));
         Guard(() => Songs(ImportReaders.ParseSpotifyEmbed(text).Tracks, "Spotify embed"));
+        // The token only ever goes into an Authorization header: no spaces, quotes or line breaks.
+        Guard(() => Expect(ImportReaders.SpotifyEmbedToken(text) is null or { Length: >= 20 and <= 1000 } && ImportReaders.SpotifyEmbedToken(text)?.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') != false, "the Spotify token is a bare token"));
+        Guard(() => { var (tracks, total, items, _) = ImportReaders.ParseSpotifyPlaylistPage(text); Songs(tracks, "Spotify player page"); Expect(total >= 0 && items >= tracks.Count, "a Spotify player page counts sensibly"); });
         Guard(() => Songs(ImportReaders.ParseDeezerTracks(text).Tracks, "Deezer playlist"));
         Guard(() => { var (name, tracks, _) = ImportReaders.ParseAppleMusic(text); Clean(name, "Apple Music name"); Songs(tracks, "Apple Music page"); });
         try

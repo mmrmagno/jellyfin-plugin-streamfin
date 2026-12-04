@@ -140,7 +140,7 @@ public sealed class SafeHttp : IDisposable
                 foreach (var pair in headers)
                 {
                     if (pair.Key is not ("Referer" or "Origin" or "Cookie" or "Authorization" or "x-embed-parent")
-                        || (pair.Key == "Authorization" && originalHost != "api.themoviedb.org")) throw new ProviderException("Unsupported source header.");
+                        || (pair.Key == "Authorization" && originalHost is not ("api.themoviedb.org" or PlaylistImport.SpotifyPlayerApi))) throw new ProviderException("Unsupported source header.");
                     // Gate cookies and API tokens belong to one website, never forward them to a redirect elsewhere.
                     // A redirect from https down to http would send them in the clear.
                     if (pair.Key is not ("Cookie" or "Authorization") || uri.IdnHost == originalHost && (!secure || uri.Scheme == Uri.UriSchemeHttps))

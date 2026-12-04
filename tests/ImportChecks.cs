@@ -31,6 +31,47 @@ static class ImportChecks
         var state = Convert.ToBase64String(Encoding.UTF8.GetBytes("{\"content\":{\"totalCount\":150,\"items\":[]}}"));
         Check(ImportReaders.SpotifyTotal("<script id=\"initialState\" type=\"text/plain\">" + state + "</script>") == 150 && ImportReaders.SpotifyTotal("<html></html>") is null,
             "the playlist page says how many songs there really are");
+        Check(ImportReaders.SpotifyEmbedToken("<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"state\":{\"settings\":{\"session\":{\"accessToken\":\"BQabcdefghijklmnopqrstuvwxyz_-0123\",\"isAnonymous\":true}}}}}}</script>") == "BQabcdefghijklmnopqrstuvwxyz_-0123"
+            && ImportReaders.SpotifyEmbedToken("<script id=\"__NEXT_DATA__\" type=\"application/json\">{\"props\":{\"pageProps\":{\"state\":{\"settings\":{\"session\":{\"accessToken\":\"a b\\\"x\"}}}}}}</script>") is null
+            && ImportReaders.SpotifyEmbedToken("<script id=\"__NEXT_DATA__\">{broken</script>") is null && ImportReaders.SpotifyEmbedToken("<html></html>") is null,
+            "the embed page's anonymous token is taken only when it looks like one");
+        static string Item(string type, string name, string artist, int ms) => $"{{\"itemV2\":{{\"__typename\":\"TrackResponseWrapper\",\"data\":{{\"__typename\":\"{type}\",\"name\":\"{name}\",\"artists\":{{\"items\":[{{\"profile\":{{\"name\":\"{artist}\"}}}}]}},\"albumOfTrack\":{{\"name\":\"Album\"}},\"trackDuration\":{{\"totalMilliseconds\":{ms}}}}}}}}}";
+        var player = "{\"data\":{\"playlistV2\":{\"content\":{\"totalCount\":250,\"items\":[" + Item("Track", "Truly", "Riko Azuna", 233_000) + "," + Item("Episode", "A podcast", "Host", 1) + ","
+            + Item("Track", "No artist", "", 1000) + ",{\"itemV2\":{\"__typename\":\"NotFound\"}},7," + Item("Track", "ハレルヤ", "Mai Kuraki", 207_000) + "]}}}}";
+        Check(ImportReaders.ParseSpotifyPlaylistPage(player) is ({ Count: 2 } songs, 250, 6, null) && songs[0] is { Title: "Truly", Artist: "Riko Azuna", Album: "Album", DurationMs: 233_000 } && songs[1].Title == "ハレルヤ",
+            "a page from Spotify's player API gives its songs in order (no episodes, unplayable or unnamed items) and the playlist's size");
+        Reject(() => ImportReaders.ParseSpotifyPlaylistPage("{\"errors\":[{\"message\":\"PersistedQueryNotFound\"}]}"), "a retired saved query is a readable error, so the import falls back to 100 songs");
+        Reject(() => ImportReaders.ParseSpotifyPlaylistPage("{\"data\":{\"playlistV2\":{\"__typename\":\"NotFound\",\"message\":\"not found\"}}}"), "a playlist the player API cannot find is refused");
+        // Paging, with pages made up here: n songs from offset, the count the page gives (null leaves it out) and where it says it starts.
+        static string Page(int offset, int n, int? total, int? says = null) => "{\"data\":{\"playlistV2\":{\"content\":{" + (total is { } t ? $"\"totalCount\":{t}," : "")
+            + $"\"pagingInfo\":{{\"limit\":100,\"offset\":{says ?? offset}}},\"items\":[" + string.Join(",", Enumerable.Range(offset, n).Select(i => Item("Track", "Song " + i, "Artist", 200_000))) + "]}}}}";
+        async Task<(List<ImportTrack> Tracks, int Total, bool Complete, List<int> Asked)> Pages(Func<int, string> answer, CancellationToken ct = default)
+        {
+            var asked = new List<int>();
+            var (tracks, total, complete) = await ImportReaders.ReadSpotifyPagesAsync(offset => { asked.Add(offset); return Task.FromResult(answer(offset)); }, ct);
+            return (tracks, total, complete, asked);
+        }
+        var three = await Pages(offset => Page(offset, Math.Min(100, 250 - offset), 250));
+        Check(three is { Total: 250, Complete: true, Tracks.Count: 250, Asked: [0, 100, 200] } && three.Tracks[249].Title == "Song 249",
+            "a long playlist is read page by page, in order, and no page past its end is asked for");
+        var uncounted = await Pages(offset => Page(offset, offset < 200 ? 100 : 40, null));
+        Check(uncounted is { Tracks.Count: 240, Complete: true, Asked: [0, 100, 200] }, "without a count, a short page ends the playlist");
+        var exact = await Pages(offset => Page(offset, offset == 0 ? 100 : 0, 100));
+        Check(exact is { Tracks.Count: 100, Complete: true, Asked: [0] }, "a playlist of exactly 100 songs takes one page");
+        var stuck = await Pages(_ => Page(0, 100, 300));
+        Check(stuck is { Tracks.Count: 100, Complete: false, Asked: [0, 100] }, "a page that starts somewhere else than asked stops the read instead of copying songs");
+        var broken = await Pages(offset => offset == 100 ? throw new HttpRequestException("reset") : Page(offset, 100, 300));
+        Check(broken is { Tracks.Count: 100, Total: 300, Complete: false }, "a page failing after the first keeps what was read and says it is incomplete");
+        Check(await ThrowsAsync(() => Pages(_ => "{\"errors\":[{\"message\":\"PersistedQueryNotFound\"}]}")) is ProviderException
+            && await ThrowsAsync(() => Pages(_ => throw new HttpRequestException("down"))) is HttpRequestException, "the first page failing fails the read, so the embed's songs are used");
+        var endless = await Pages(offset => Page(offset, 100, 100_000));
+        Check(endless.Tracks.Count == ImportReaders.TrackLimit && endless.Asked.Count == ImportReaders.TrackLimit / 100 && endless.Complete, "a huge playlist stops at the playlist limit");
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            Check(await ThrowsAsync(() => Pages(offset => offset == 0 ? Page(0, 100, 300) : throw new TaskCanceledException(), cancelled.Token)) is TaskCanceledException,
+                "an import that is stopped stops reading, rather than keeping a part as if Spotify failed");
+        }
         var page = "<meta property=\"og:title\" content=\"Never Gonna Give You Up\"/><meta property=\"og:description\" content=\"Rick Astley · Whenever You Need Somebody · Song · 1987\"/>"
             + "<meta name=\"music:duration\" content=\"214\"/><meta name=\"music:musician_description\" content=\"Rick Astley\"/>";
         Check(ImportReaders.ParseSpotifyTrackPage(page) is { Title: "Never Gonna Give You Up", Artist: "Rick Astley", Album: "Whenever You Need Somebody", DurationMs: 214000 }
@@ -155,6 +196,39 @@ static class ImportChecks
             && PlaylistImport.InVideo(video, 200_000, [By("Kalyani", "Shreya Ghoshal", 260_000)]) is null
             && PlaylistImport.InVideo(video, null, [By("Kalyan", "Shreya Ghoshal", 200_000)]) is null,
             "a video's song is found when its title and artist both appear as whole words in the video title, at about the same length");
+        // Japanese songs: Spotify's title in kana or kanji, the catalog's romanised or translated (from a real "Anime Now" run).
+        var shinka = new ImportTrack("シンカ", "Ado", null, 199_726, null);
+        Check(PlaylistImport.OtherScript(shinka, [By("Shoka", "Ado", 228_000), By("Shinka (Instrumental)", "Ado", 199_000), By("Shinka", "Ado", 199_000)], both: false)?.Title == "Shinka"
+            && PlaylistImport.OtherScript(shinka, [By("Shinka", "Ado", 210_000)], both: true) is null
+            && PlaylistImport.OtherScript(shinka, [By("Shinka", "Someone Else", 199_000)], both: true) is null
+            && PlaylistImport.OtherScript(shinka with { Title = "シンカ (Instrumental)" }, [By("Shinka (Instrumental)", "Ado", 199_000)], both: false) is not null
+            && PlaylistImport.OtherScript(shinka with { DurationMs = null }, [By("Shinka", "Ado", 199_000)], both: true) is null
+            && PlaylistImport.OtherScript(new ImportTrack("息", "Nowlu", null, 199_600, null), [By("sukuu", "Nowlu", 199_000), By("Iki", "Nowlu", 199_000)], both: true) is null
+            && PlaylistImport.OtherScript(new ImportTrack("星灯", "Kawaguchi Yurina", null, 215_000, null), [By("C.O.S.M.I.C Love", "Kawaguchi Yurina", 216_000), By("Hoshiakari", "Kawaguchi Yurina", 215_000)], both: true)?.Title == "Hoshiakari",
+            "a title in another script matches the same artist's song at the same length, not an instrumental, another artist's, or one of two that fit as well");
+        var respawn = new ImportTrack("RESPAWN!!", "角巻わため", null, 207_000, null);
+        var pulse = new ImportTrack("パルス", "秘めごと", null, 223_400, null);
+        Check(PlaylistImport.OtherScript(respawn, [By("RESPAWN!!", "Tsunomaki Watame", 207_000)], both: false) is not null
+            && PlaylistImport.OtherScript(respawn, [By("Different Song", "Tsunomaki Watame", 207_000)], both: false) is null
+            && PlaylistImport.OtherScript(pulse, [By("Pulse", "HIMEGOTO", 223_000)], both: true) is not null
+            && PlaylistImport.OtherScript(pulse, [By("Pulse", "HIMEGOTO", 223_000)], both: false) is null
+            && PlaylistImport.OtherScript(new ImportTrack("Pulse", "Himegoto", null, 223_000, null), [By("Other", "Someone", 223_000)], both: true) is null
+            && PlaylistImport.OtherScript(new ImportTrack("Ray of Emotion", "TAO", null, 208_100, null), [By("Ray of Emotion", "導凰", 208_000)], both: false) is not null
+            && PlaylistImport.OtherScript(new ImportTrack("Hello", "Adele", null, 295_000, null), [By("Hello", "Someone", 295_000), By("Goodbye", "Adele", 295_000)], both: true) is null,
+            "an artist in another script needs the same title, and title and artist both in another script only count from the artist-and-title search");
+        Check(PlaylistImport.NonLatin("シンカ") && PlaylistImport.NonLatin("ｼﾝｶ") && PlaylistImport.NonLatin("Привет") && PlaylistImport.NonLatin("사랑")
+            && !PlaylistImport.NonLatin("Chúng Ta Của Hiện Tại") && !PlaylistImport.NonLatin("ＲＥＳＰＡＷＮ") && !PlaylistImport.NonLatin("Beyoncé") && !PlaylistImport.NonLatin("123 !!"),
+            "kana, hangul and Cyrillic are another script; accented, Vietnamese and fullwidth Latin are not");
+        var koe = new ImportTrack("声", "yutori", null, 180_200, null);
+        Check(PlaylistImport.OtherScript(koe, [By("Koe (声)", "yutori", 180_000)], both: false) is not null
+            && PlaylistImport.OtherScript(shinka, [By("Shinka (TV Size)", "Ado", 199_000), By("Shinka - Piano Ver.", "Ado", 199_000), By("Shinka (Live)", "Ado", 199_000)], both: true) is null
+            && PlaylistImport.OtherScript(new ImportTrack("Chúng Ta Của Hiện Tại", "Sơn Tùng M-TP", null, 301_000, null), [By("Lạc Trôi", "Sơn Tùng M-TP", 301_000)], both: true) is null
+            && PlaylistImport.OtherScript(new ImportTrack("Bohemian Rhapsody", "Queen", null, 354_000, null), [By("Other Song", "Queen", 354_000)], both: true) is null,
+            "a catalog title with the original in brackets still counts as romanised; TV size, piano and live versions are passed over; Latin titles never match on length alone");
+        Check(MusicCatalog.SameArtist("宮﨑 歩", [new MusicArtistRef("1", "宮﨑歩")]) && MusicCatalog.SameArtist("I.ADORE", [new MusicArtistRef("1", "I.ADORE/R01/Gakuto Uzuki")])
+            && !MusicCatalog.SameArtist("AC", [new MusicArtistRef("1", "ACDC")]) && !MusicCatalog.SameArtist("", [new MusicArtistRef("1", "")]),
+            "an artist matches spaces aside, or as one of several credited together with slashes");
+
         Check(ImportReaders.ParseYouTube("Chart\tMONEY VERSE RECORDS - KALYANI (with Shreya Ghoshal) OFFICIAL MUSIC VIDEO | ARJN\tMoney Verse\t200\n").Tracks is [{ Video: "MONEY VERSE RECORDS - KALYANI (with Shreya Ghoshal) Money Verse" }],
             "a YouTube video keeps its whole cleaned title and channel for the last search");
         const string atom = """
