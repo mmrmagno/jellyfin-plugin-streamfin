@@ -23,8 +23,8 @@ public sealed class ImportJob(string id, Guid user)
 }
 
 // Imports a playlist from elsewhere into a user's StreamFin playlists (Music > Playlists, and Subsonic apps): a Spotify
-// playlist or album link, songs copied from the Spotify app, a YouTube or YouTube Music playlist, a Deezer playlist, a
-// pasted song list or CSV export, or Spotify's own data export. Every song is matched to the catalog by ISRC when the
+// playlist or album link, songs copied from the Spotify app, a YouTube or YouTube Music playlist, a Deezer playlist, an
+// Apple Music playlist or album, a pasted song list or CSV export, or an export file from Spotify or the Music app. Every song is matched to the catalog by ISRC when the
 // source gives one, else by title, artist and length, and plays like any other. A playlist read from a link can be
 // imported again later, which updates it in place.
 public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLibraryStore store, YtDlp youtube, ILogger<PlaylistImport> logger)
@@ -41,7 +41,7 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
     public ImportJob Start(Guid user, string? text, string? name = null, Guid? into = null)
     {
         var (kind, reference) = ImportReaders.Detect(text);
-        if (kind == ImportKind.None) throw new ProviderException("Paste a playlist link, songs copied from Spotify, or a list of songs (\"Artist - Title\", one per line).");
+        if (kind == ImportKind.None) throw new ProviderException("Paste a playlist link (Spotify, Apple Music, YouTube or Deezer), songs copied from Spotify, or a list of songs (\"Artist - Title\", one per line).");
         if (kind is ImportKind.SpotifyPlaylist or ImportKind.SpotifyAlbum && !SpotifyLinks)
             throw new ProviderException("Spotify links are switched off on this server. Copy the songs in the Spotify app (Ctrl+A, Ctrl+C) and paste them instead.");
         if (kind == ImportKind.YouTube && !YtDlp.Wanted) throw new ProviderException("YouTube playlists need YouTube switched on under Music in the StreamFin settings.");
@@ -68,7 +68,7 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
             if (!ExportReaders.Wait(0)) throw new ProviderException("The server is reading other export files. Try again in a moment.");
             try
             {
-                var lists = ImportReaders.ParseSpotifyExport(json);
+                var lists = ImportReaders.ParseExport(json);
                 Exports.Set(user, lists, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(30) });
                 return lists;
             }
@@ -138,6 +138,9 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         job.Name = ImportReaders.Clip(string.IsNullOrWhiteSpace(name) ? list.Name : name);
         job.Total = tracks.Count;
         job.State = "matching";
+        // The same link imported a second time (pasted into a search again, say) updates the playlist it made before.
+        if (into is null && list.Source is { } source)
+            into = (await store.ReadAsync(job.User, ct)).Playlists.FirstOrDefault(p => p.Source == source)?.Id;
         var playlist = into ?? Guid.NewGuid();
         var created = DateTime.UtcNow;
         await store.UpdateAsync(job.User, library =>
@@ -173,14 +176,14 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         if (into is not null && job.Found == 0)
             throw new ProviderException("No song could be matched this time (the music catalog may be down), so the playlist was left as it was.");
         var note = (list.Missing > 0 ? $" · {list.Missing} more songs could not be read" : "") + (missed > 0 ? $" · {missed} not found" : "");
-        await SaveAsync(job.User, playlist, matched, $"Imported from {Origin(list.Source)} · {job.Found} of {job.Total} songs" + note, ct);
+        await SaveAsync(job.User, playlist, matched, $"Imported from {list.Origin ?? Origin(list.Source)} · {job.Found} of {job.Total} songs" + note, ct);
         job.Message = list.Note;
         job.State = "done";
     }
 
     private static string Origin(string? source) => source?.Split(':')[0] switch
     {
-        "spotify" => "Spotify", "youtube" => "YouTube", "deezer" => "Deezer", _ => "a list"
+        "spotify" => "Spotify", "youtube" => "YouTube", "deezer" => "Deezer", "applemusic" => "Apple Music", _ => "a list"
     };
 
     private Task SaveAsync(Guid user, Guid playlist, MusicPlay?[] matched, string comment, CancellationToken ct) => store.UpdateAsync(user, library =>
@@ -271,6 +274,7 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         ImportKind.SpotifyTracks => await SpotifyTracksAsync(ImportReaders.SpotifyTrackIds(text), ct),
         ImportKind.YouTube => await YouTubeAsync(reference, ct),
         ImportKind.Deezer => await DeezerAsync(reference, ct),
+        ImportKind.AppleMusic => await AppleMusicAsync(reference, ct),
         ImportKind.Csv => new ImportList("Imported playlist", ImportReaders.ParseCsv(text), null),
         _ => new ImportList("Imported playlist", ImportReaders.ParseText(text), null)
     };
@@ -314,6 +318,17 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         if (YtDlp.DenoFile is not { } deno) throw new ProviderException("YouTube is not set up on this server.");
         var (name, tracks) = ImportReaders.ParseYouTube(await youtube.RunAsync(YtDlp.PlaylistArguments(deno, list), TimeSpan.FromMinutes(3), ct));
         return new ImportList(name, tracks, ImportReaders.SourceOf(ImportKind.YouTube, list));
+    }
+
+    // Apple Music's public page for a playlist or album, the one its Share button links to. No account needed.
+    private async Task<ImportList> AppleMusicAsync(string reference, CancellationToken ct)
+    {
+        string html;
+        try { html = await http.TextAsync(new Uri("https://music.apple.com/" + reference), ct, open: true); }
+        catch (SourceStatusException) { throw new ProviderException("Apple Music does not share this playlist. Is it shared publicly?"); }
+        var (name, tracks, more) = ImportReaders.ParseAppleMusic(html);
+        return new ImportList(name, tracks, ImportReaders.SourceOf(ImportKind.AppleMusic, reference), 0,
+            more ? $"Apple Music only shares the first {tracks.Count} songs of a playlist this way. For all of them, export it in the Music app (File > Library > Export Playlist) and open that file here." : null);
     }
 
     private async Task<ImportList> DeezerAsync(string id, CancellationToken ct)

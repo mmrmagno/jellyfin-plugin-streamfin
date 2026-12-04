@@ -26,7 +26,7 @@ public sealed class MusicSearch(MusicCatalog catalog, ILibraryManager library, S
     // A pasted Spotify playlist link starts an import instead of a search, whether or not online search is on.
     // A playlist link pasted into search imports it (Spotify, YouTube, Deezer), for apps that cannot open the import page.
     private static bool IsImport(SearchProviderQuery query) => PlaylistImport.Enabled
-        && ImportReaders.Detect(query.SearchTerm).Kind is ImportKind.SpotifyPlaylist or ImportKind.SpotifyAlbum or ImportKind.YouTube or ImportKind.Deezer;
+        && ImportReaders.Detect(query.SearchTerm).Kind is ImportKind.SpotifyPlaylist or ImportKind.SpotifyAlbum or ImportKind.YouTube or ImportKind.Deezer or ImportKind.AppleMusic;
     public bool CanSearch(SearchProviderQuery query) => IsImport(query) || query.SearchTerm.Trim().Length is >= 2 and <= 100 && Plugin.Instance?.Configuration.OnlineSearch != false
         && (Wants(query, BaseItemKind.MusicArtist) || Wants(query, BaseItemKind.MusicAlbum) || Wants(query, BaseItemKind.Audio))
         && (query.MediaTypes.Length == 0 || query.MediaTypes.Contains(MediaType.Audio))

@@ -47,6 +47,8 @@ static class ImportChecks
         var (dz, more) = ImportReaders.ParseDeezerTracks("{\"data\":[{\"title\":\"Hey Jude\",\"isrc\":\"gbum71505902\",\"duration\":429,\"artist\":{\"name\":\"The Beatles\"},\"album\":{\"title\":\"1\"}}],\"next\":\"https://api.deezer.com/x\"}");
         Check(dz is [{ Title: "Hey Jude", Artist: "The Beatles", Isrc: "GBUM71505902", DurationMs: 429000 }] && more, "a Deezer playlist page gives songs with their ISRC and whether more follow");
         Reject(() => ImportReaders.ParseDeezerTracks("{\"error\":{\"type\":\"DataException\"}}"), "a private or missing Deezer playlist says so");
+        Reject(() => ImportReaders.ParseDeezerTracks("\"Track\""), "a Deezer answer that is not an object is refused cleanly");
+        Check(ImportReaders.ParseDeezerTracks("{\"data\":[\"x\",{\"title\":\"Hey Jude\",\"artist\":{\"name\":\"The Beatles\"}}]}").Tracks is [{ Title: "Hey Jude" }], "a Deezer list skips entries that are not songs");
 
         Check(ImportReaders.ParseText("1. Daft Punk - One More Time\nQueen – Bohemian Rhapsody\njust a title\n\n") is [{ Artist: "Daft Punk", Title: "One More Time" }, { Artist: "Queen", Title: "Bohemian Rhapsody" }],
             "a song list reads \"Artist - Title\" lines, with numbering or an en dash, and skips lines without both");
@@ -64,6 +66,72 @@ static class ImportChecks
             "Spotify's data export gives each playlist and Liked Songs");
         Reject(() => ImportReaders.ParseSpotifyExport("{\"something\":1}"), "a file that is not a Spotify export says what file to use");
         Reject(() => ImportReaders.ParseSpotifyExport("[{\"endTime\":\"2024-01-01\",\"trackName\":\"x\"}]"), "Spotify's streaming history (an array) is refused with the same message, not an error");
+
+        const string applePlaylist = "pl.f4d106fed2bd41149aaacabb233eb5eb";
+        Check(ImportReaders.Detect("https://music.apple.com/us/playlist/todays-hits/" + applePlaylist) == (ImportKind.AppleMusic, "us/playlist/" + applePlaylist)
+            && ImportReaders.Detect("https://music.apple.com/GB/playlist/banshee-on-the-moors/pl.u-xlyNJ23upBeE6Z?l=en-GB") == (ImportKind.AppleMusic, "gb/playlist/pl.u-xlyNJ23upBeE6Z")
+            && ImportReaders.Detect("https://music.apple.com/us/album/abbey-road-remastered/1441164426") == (ImportKind.AppleMusic, "us/album/1441164426")
+            && ImportReaders.Detect("https://music.apple.com/us/playlist/" + applePlaylist) == (ImportKind.AppleMusic, "us/playlist/" + applePlaylist)
+            && ImportReaders.Detect("https://music.apple.com/us/album/come-together/1441164426?i=1441164430").Kind == ImportKind.None
+            && ImportReaders.Detect("https://music.apple.com/us/playlist/x/1441164426").Kind == ImportKind.None
+            && ImportReaders.Detect("https://music.apple.com/us/playlist/x/pl.U-xlyNJ23upBeE6Z").Kind == ImportKind.None
+            && ImportReaders.Detect("https://evil.example/music.apple.com/us/playlist/x/" + applePlaylist).Kind == ImportKind.None,
+            "Apple Music playlist (Apple's and shared user ones) and album links are recognised, not a single song's link or a look-alike address");
+        Check(ImportReaders.FromSource(ImportReaders.SourceOf(ImportKind.AppleMusic, "us/playlist/" + applePlaylist)) == (ImportKind.AppleMusic, "us/playlist/" + applePlaylist)
+            && ImportReaders.FromSource("applemusic:us/album/1441164426") == (ImportKind.AppleMusic, "us/album/1441164426")
+            && ImportReaders.FromSource("applemusic:us/playlist/../../x") is null && ImportReaders.FromSource("applemusic:us/album/pl.abcdefgh12") is null,
+            "an Apple Music playlist can be read again, from a checked address only");
+
+        static string Link(string title) => "{\"title\":\"" + title + "\",\"segue\":{}}";
+        static string Lockup(string title, string? artists, string? album, int ms) => "{\"title\":\"" + title + "\",\"duration\":" + ms
+            + (artists is null ? "" : ",\"subtitleLinks\":[" + string.Join(",", artists.Split('|').Select(Link)) + "],\"artistName\":\"" + artists.Replace("|", " & ") + "\"")
+            + ",\"tertiaryLinks\":" + (album is null ? "null" : "[" + Link(album) + "]") + "}";
+        static string ApplePage(string intent, string header, string headerArtist, string tracks, bool more) => "<html><script type=\"application/json\" id=\"serialized-server-data\">"
+            + "{\"data\":[{\"intent\":{\"$kind\":\"" + intent + "\"},\"data\":{\"sections\":[{\"itemKind\":\"containerDetailHeaderLockup\",\"items\":[{\"title\":\"" + header + "\",\"subtitleLinks\":[" + Link(headerArtist) + "]}]},"
+            + "{\"itemKind\":\"trackLockup\",\"items\":[" + tracks + "]},{\"itemKind\":\"bubbleLockup\",\"items\":[{\"title\":\"Not a song\"}]}]"
+            + (more ? ",\"nextIntent\":{\"$kind\":\"PlaylistPaginationIntent\",\"url\":\"/v1/catalog/us/playlists/x/tracks?offset=300\"}" : "") + "}}]}</script></html>";
+        var (appleName, appleTracks, appleMore) = ImportReaders.ParseAppleMusic(ApplePage("PlaylistDetailPageIntent", "Today\\u2019s Hits", "Apple Music Hits",
+            Lockup("BbY WOW", "KAROL G|Judeline", "NO ME ARREPIENTO", 225835) + "," + Lockup("September", "Earth, Wind & Fire", "The Best of", 215000) + "," + Lockup("", "Nobody", null, 1000), true));
+        Check(appleName == "Today’s Hits" && appleMore && appleTracks is [{ Title: "BbY WOW", Artist: "KAROL G", Album: "NO ME ARREPIENTO", DurationMs: 225835 }, { Artist: "Earth, Wind & Fire", Album: "The Best of" }],
+            "an Apple Music playlist page gives each song with its first artist (a name with a comma whole), album and length, and says when it holds more");
+        var (albumName, albumTracks, albumMore) = ImportReaders.ParseAppleMusic(ApplePage("AlbumDetailPageIntent", "Abbey Road (Remastered)", "The Beatles",
+            Lockup("Come Together", null, null, 259947) + "," + Lockup("Something", "The Beatles", null, 182293), false));
+        Check(albumName == "Abbey Road (Remastered)" && !albumMore && albumTracks is [{ Title: "Come Together", Artist: "The Beatles", Album: "Abbey Road (Remastered)" }, { Title: "Something", Album: "Abbey Road (Remastered)" }],
+            "an Apple Music album page names the album on every song and takes the album's artist where a song names none");
+        Reject(() => ImportReaders.ParseAppleMusic("<html>nothing here</html>"), "an Apple Music page without the list says so");
+        Reject(() => ImportReaders.ParseAppleMusic("<script type=\"application/json\" id=\"serialized-server-data\">{\"data\":[]}</script>"), "an Apple Music page of another kind says so");
+
+        var musicText = "Name\tArtist\tComposer\tAlbum\tGrouping\tGenre\tSize\tTime\tDisc Number\tYear\tKind\r"
+            + "Bohemian Rhapsody\tQueen\tFreddie Mercury\tA Night at the Opera\t\tRock\t8765432\t355\t1\t1975\tApple Music AAC audio file\r"
+            + "September\tEarth, Wind & Fire\t\tThe Best of\t\tFunk\t1\t215\t1\t1978\tx\r";
+        Check(ImportReaders.Detect(musicText).Kind == ImportKind.Csv
+            && ImportReaders.ParseCsv(musicText) is [{ Title: "Bohemian Rhapsody", Artist: "Queen", Album: "A Night at the Opera", DurationMs: 355000 }, { Artist: "Earth, Wind & Fire", DurationMs: 215000 }],
+            "the Music app's text export (tabs, lone carriage returns, length in seconds) reads like a CSV");
+
+        const string plist = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+            <plist version="1.0"><dict>
+              <key>Major Version</key><integer>1</integer>
+              <key>Tracks</key><dict>
+                <key>101</key><dict><key>Track ID</key><integer>101</integer><key>Name</key><string>Bohemian Rhapsody</string><key>Artist</key><string>Queen</string><key>Album</key><string>A Night at the Opera</string><key>Total Time</key><integer>354947</integer></dict>
+                <key>102</key><dict><key>Track ID</key><integer>102</integer><key>Name</key><string>Hey Jude</string><key>Album Artist</key><string>The Beatles</string></dict>
+                <key>103</key><dict><key>Track ID</key><integer>103</integer><key>Name</key><string>No artist</string></dict>
+              </dict>
+              <key>Playlists</key><array>
+                <dict><key>Name</key><string>Library</string><key>Master</key><true/><key>Playlist Items</key><array><dict><key>Track ID</key><integer>101</integer></dict></array></dict>
+                <dict><key>Name</key><string>Music</string><key>Distinguished Kind</key><integer>4</integer><key>Playlist Items</key><array><dict><key>Track ID</key><integer>101</integer></dict></array></dict>
+                <dict><key>Name</key><string>Road Trip &amp; More</string><key>Playlist Items</key><array><dict><key>Track ID</key><integer>102</integer></dict><dict><key>Track ID</key><integer>103</integer></dict><dict><key>Track ID</key><integer>101</integer></dict><dict><key>Track ID</key><integer>999</integer></dict></array></dict>
+                <dict><key>Name</key><string>Old stuff</string><key>Folder</key><true/></dict>
+              </array>
+            </dict></plist>
+            """;
+        Check(ImportReaders.ParseExport(plist) is [{ Name: "Road Trip & More", Origin: "the Music app", Source: null, Tracks: [{ Title: "Hey Jude", Artist: "The Beatles" }, { Title: "Bohemian Rhapsody", Artist: "Queen", Album: "A Night at the Opera", DurationMs: 354947 }] }],
+            "the Music app's XML export gives its own playlists in order, without the built-in lists, folders or songs it cannot name");
+        Reject(() => ImportReaders.ParseExport("<plist><dict><key>Other</key><string>x</string></dict></plist>"), "an XML file that is not a Music app export says what to use");
+        Check(Throws(() => ImportReaders.ParseExport("<!DOCTYPE x [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><plist><dict><key>Tracks</key><dict>&e;</dict></dict></plist>")) is System.Xml.XmlException,
+            "a Music app export takes no DTD and no outside entities");
+        Check(ImportReaders.ParseExport("{\"tracks\":[{\"artist\":\"Queen\",\"track\":\"Bohemian Rhapsody\"}]}") is [{ Name: "Liked Songs", Origin: "Spotify" }], "a JSON export file is still read as Spotify's");
 
         Check(YtDlp.PlaylistArguments("/deno", "PLabcdefghij12") is var args && args[^1] == "https://www.youtube.com/playlist?list=PLabcdefghij12" && args[^2] == "--"
             && args.Contains("--flat-playlist") && args.Contains("--print") && !args.Contains("--dump-single-json") && !args.Contains("--no-playlist") && args.Contains("--ignore-config") && Throws(() => YtDlp.PlaylistArguments("/deno", "x;rm -rf")) is ProviderException,

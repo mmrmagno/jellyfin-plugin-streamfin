@@ -22,6 +22,7 @@ var targets = new Dictionary<string, Action<string>>(StringComparer.Ordinal)
     ["radio"] = Targets.Radio,
     ["ytdlp"] = Targets.YtDlp,
     ["deezer"] = Targets.Deezer,
+    ["import"] = Targets.Import,
 };
 if (args.Length == 0 || !targets.TryGetValue(args[0], out var target))
 {
@@ -344,6 +345,50 @@ static class Targets
             foreach (var track in artist.TopTracks) DeezerTrack(track);
             foreach (var release in artist.Releases) DeezerRelease(release);
         });
+    }
+
+    private static void Songs(IEnumerable<ImportTrack> tracks, string what)
+    {
+        var list = tracks.ToList();
+        Expect(list.Count <= ImportReaders.TrackLimit, what + " stays within the playlist limit");
+        foreach (var t in list)
+        {
+            Expect(t.Title.Length <= 200 && t.Artist.Length <= 200 && (t.Album?.Length ?? 0) <= 200, what + " names each song within the length cap");
+            Clean(t.Title + t.Artist + t.Album + t.Video, what);
+            Expect(t.DurationMs is null or > 0 && t.Isrc is null or { Length: 12 }, what + " lengths and ISRCs");
+        }
+    }
+
+    // Everything a user pastes or uploads on the import page, and the pages it reads: whatever comes in, a source that
+    // is stored for later is one of the known kinds and only ever leads to its own site.
+    public static void Import(string text)
+    {
+        Guard(() =>
+        {
+            var (kind, reference) = ImportReaders.Detect(text);
+            if (ImportReaders.SourceOf(kind, reference) is not { } source) return;
+            Expect(ImportReaders.FromSource(source) == (kind, reference), "a stored source reads back as the same playlist");
+            if (kind == ImportKind.AppleMusic)
+            {
+                var page = new Uri("https://music.apple.com/" + reference);
+                Expect(page.IdnHost == "music.apple.com" && page.Query.Length == 0 && !page.AbsolutePath.Contains("..", StringComparison.Ordinal), "an Apple Music address stays on its site");
+                Open(page, "Apple Music page");
+            }
+        });
+        Guard(() => { if (ImportReaders.FromSource(text) is { } found) Expect(ImportReaders.SourceOf(found.Kind, found.Ref) == text, "only a well formed source is accepted"); });
+        Guard(() => Songs(ImportReaders.ParseText(text), "song list"));
+        Guard(() => Songs(ImportReaders.ParseCsv(text), "CSV"));
+        Guard(() => Songs(ImportReaders.ParseYouTube(text).Tracks, "YouTube listing"));
+        Guard(() => Songs(ImportReaders.ParseSpotifyEmbed(text).Tracks, "Spotify embed"));
+        Guard(() => Songs(ImportReaders.ParseDeezerTracks(text).Tracks, "Deezer playlist"));
+        Guard(() => { var (name, tracks, _) = ImportReaders.ParseAppleMusic(text); Clean(name, "Apple Music name"); Songs(tracks, "Apple Music page"); });
+        try
+        {
+            var lists = ImportReaders.ParseExport(text);
+            Expect(lists.Count <= MusicLibraryStore.PlaylistLimit, "an export file stays within the playlist count");
+            foreach (var list in lists) { Clean(list.Name, "export playlist name"); Songs(list.Tracks, "export file"); Expect(list.Source is null, "an export file never stores a source to fetch"); }
+        }
+        catch (Exception ex) when (Expected(ex) || ex is System.Xml.XmlException) { }
     }
 
     // Catalog text ends up in Subsonic responses; whatever it holds, both encodings must stay well formed.
