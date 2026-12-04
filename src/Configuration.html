@@ -204,7 +204,7 @@
         <div class="fieldDescription checkboxFieldDescription">Every allowed user can bring playlists in from Spotify, Apple Music, YouTube Music, Deezer, a song list or an export file, on their own page: <a id="importLink" is="emby-linkbutton" class="button-link" target="_blank" rel="noopener"></a>. Pasting a playlist link into Jellyfin's search imports it too. Imported playlists appear under Music &gt; Playlists and in Subsonic apps.</div>
         <div data-needs="playlistImport">
           <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="importSpotifyLinks"><span>Read Spotify playlist and album links</span></label>
-          <div class="fieldDescription checkboxFieldDescription">Spotify links are read from Spotify's public embed player, not an official API, up to 100 songs per playlist. With this off, users can still paste songs copied from the Spotify app.</div>
+          <div class="fieldDescription checkboxFieldDescription">Spotify links are read from Spotify's public embed player and, past the first 100 songs, its web player's API with the anonymous token the embed hands out. Neither is an official API. With this off, users can still paste songs copied from the Spotify app.</div>
         </div>
       </section>
       <section class="streamfinCard" data-tab="maintenance">

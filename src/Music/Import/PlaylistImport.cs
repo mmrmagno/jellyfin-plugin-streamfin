@@ -233,8 +233,48 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         if (MusicCatalog.BestMatch(song.Title, song.Artist, song.DurationMs, named) is { } byName) return byName;
         // Some catalogs file a song under a featured artist first; the title alone finds those.
         var more = results.Concat(named).Concat((await catalog.SearchAsync(song.Title, ct)).Tracks).ToList();
-        return MusicCatalog.BestMatch(song.Title, song.Artist, song.DurationMs, more) ?? Bare(song, more, 3000) ?? Looser(song, more);
+        return MusicCatalog.BestMatch(song.Title, song.Artist, song.DurationMs, more) ?? Bare(song, more, 3000) ?? Looser(song, more)
+            ?? OtherScript(song, more, both: false) ?? OtherScript(song, named.Take(2), both: true);
     }
+
+    // Japanese, Chinese or Korean songs are often written one way at the source and another in the catalog: Spotify says
+    // "シンカ" by "Ado", the catalog "Shinka"; or "RESPAWN!!" by "角巻わため" and "Tsunomaki Watame". The two cannot be
+    // compared letter by letter, but the catalog's search knows both names. So when the titles (or the artists) are in
+    // different scripts, a hit with the other part the same and a length within 1.5 seconds is taken. Instrumental,
+    // karaoke, live and other versions are passed over unless the source asked for one.
+    // With title and artist both in another script (both), only the length ties the hit to the song, and a broad search
+    // holds a song of about the same length often enough: so that is asked only of the first hits of Deezer's own
+    // artist-and-title search, which finds a song by its other name and answers nothing when it does not know it.
+    public static MusicTrack? OtherScript(ImportTrack song, IEnumerable<MusicTrack> candidates, bool both)
+    {
+        if (song.DurationMs is not int length) return null;
+        var (title, artist) = (NonLatin(Plain(song.Title)), NonLatin(song.Artist));
+        bool Fits(MusicTrack c)
+        {
+            if (c.DurationMs is not int x || Math.Abs(x - length) > 1500 || c.Artists.Count == 0 || Version.IsMatch(c.Title) && !Version.IsMatch(song.Title)) return false;
+            var sameTitle = MusicCatalog.SameTitle(song.Title, c.Title);
+            var sameArtist = MusicCatalog.SameArtist(song.Artist, c.Artists);
+            var titleOther = title != NonLatin(Plain(c.Title));
+            var artistOther = c.Artists.All(a => NonLatin(a.Name) != artist);
+            return sameTitle && artistOther || titleOther && sameArtist || both && titleOther && artistOther;
+        }
+        // Two different songs by the artist can fit ("息" fits "Iki" and "sukuu", both 199 s): then the closest length is
+        // taken only when it is clearly closer than any other title; otherwise neither is.
+        int Off(MusicTrack c) => Math.Abs(c.DurationMs!.Value - length);
+        var fits = candidates.Where(Fits).ToList();
+        if (fits.Count == 0) return null;
+        var best = fits.OrderBy(Off).First();
+        return fits.Where(c => !MusicCatalog.SameTitle(c.Title, best.Title)).All(c => Off(c) - Off(best) >= 750)
+            ? fits.First(c => MusicCatalog.SameTitle(c.Title, best.Title)) : null;
+    }
+
+    // Letters outside the Latin alphabets: kana, kanji, hangul, Cyrillic, Greek, Arabic and others. Accented Latin
+    // (Vietnamese too) and fullwidth Latin letters count as Latin.
+    public static bool NonLatin(string text) => text.Any(c => char.IsLetter(c) && !(c <= '\u02AF' || c is >= '\u1E00' and <= '\u1EFF' or >= '\u2C60' and <= '\u2C7F'
+        or >= '\uA720' and <= '\uA7FF' or >= '\uFF21' and <= '\uFF3A' or >= '\uFF41' and <= '\uFF5A'));
+    private static readonly System.Text.RegularExpressions.Regex Version = new(
+        @"\b(?:instrumental|inst|karaoke|off ?vocal|backing track|remix|live|slowed|sped up|nightcore|acoustic|cover|(?:english|piano|short|tv) ver(?:sion)?|tv ?size|a ?cappella)\b|インスト|カラオケ|オフボーカル|ライブ|tvサイズ|ショート",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     // A result whose title and one of whose artists both appear, as whole words, in the video's title and channel,
     // with a length within 15 seconds when both are known. The longest title wins, so "Kalyani" beats "Ka".
@@ -279,7 +319,9 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         _ => new ImportList("Imported playlist", ImportReaders.ParseText(text), null)
     };
 
-    // Spotify's embed page: up to 100 songs, no account needed. A longer playlist says how many are left over.
+    // Spotify's embed page: the name and the first 100 songs, no account needed. A longer playlist is read on from Spotify's
+    // own player API with the anonymous token the embed page hands every visitor. That API is undocumented: when it stops
+    // answering, the import keeps the first 100 and says how many are left over.
     private async Task<ImportList> SpotifyAsync(ImportKind kind, string id, CancellationToken ct)
     {
         var path = kind == ImportKind.SpotifyAlbum ? "album/" : "playlist/";
@@ -287,14 +329,56 @@ public sealed class PlaylistImport(SafeHttp http, MusicCatalog catalog, MusicLib
         try { html = await http.TextAsync(new Uri("https://open.spotify.com/embed/" + path + id), ct, open: true); }
         catch (SourceStatusException) { throw new ProviderException("Spotify does not share this playlist. Is it public?"); }
         var (name, tracks) = ImportReaders.ParseSpotifyEmbed(html);
-        var missing = 0;
-        if (kind == ImportKind.SpotifyPlaylist && tracks.Count >= 100)
+        if (kind != ImportKind.SpotifyPlaylist || tracks.Count < 100) return new ImportList(name, tracks, ImportReaders.SourceOf(kind, id));
+        var source = ImportReaders.SourceOf(kind, id);
+        try
         {
-            try { missing = Math.Max(0, (ImportReaders.SpotifyTotal(await http.TextAsync(new Uri("https://open.spotify.com/playlist/" + id), ct, open: true)) ?? 0) - tracks.Count); }
-            catch (Exception ex) when (ex is ProviderException or HttpRequestException) { }
+            if (ImportReaders.SpotifyEmbedToken(html) is not { } token) throw new ProviderException("The embed page held no token.");
+            var all = await ImportReaders.ReadSpotifyPagesAsync(offset => SpotifyPageAsync(id, token, offset, ct), ct);
+            if (!all.Complete) logger.LogWarning("StreamFin read {Count} of {Total} songs of a Spotify playlist before Spotify stopped answering", all.Tracks.Count, all.Total);
+            // The player API's list replaces the embed's: the same songs in the same order, with their albums. A playlist of
+            // exactly 100 keeps the embed's.
+            if (all.Tracks.Count > tracks.Count)
+            {
+                var left = Math.Max(0, all.Total - all.Tracks.Count);
+                return new ImportList(name, all.Tracks, source, left, !all.Complete && left > 0
+                    ? $"Spotify stopped sharing the playlist after {all.Tracks.Count} songs. Import it again later to add the rest." : null);
+            }
+            if (all.Complete && all.Total <= tracks.Count) return new ImportList(name, tracks, source);
         }
-        return new ImportList(name, tracks, ImportReaders.SourceOf(kind, id), missing,
-            missing > 0 ? $"Spotify only shares the first {tracks.Count} songs of a playlist this way. For all of them, open the playlist in the Spotify app, press Ctrl+A then Ctrl+C, and paste here." : null);
+        catch (Exception ex) when (ex is ProviderException or HttpRequestException or JsonException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("StreamFin could not read past the first 100 songs of a Spotify playlist ({Reason})", ex is SourceStatusException status ? "HTTP " + status.Status : ex.GetType().Name);
+        }
+        var missing = 0;
+        try { missing = Math.Max(0, (ImportReaders.SpotifyTotal(await http.TextAsync(new Uri("https://open.spotify.com/playlist/" + id), ct, open: true)) ?? 0) - tracks.Count); }
+        catch (Exception ex) when (ex is ProviderException or HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested) { }
+        return new ImportList(name, tracks, source, missing,
+            missing > 0 ? $"Spotify only shared the first {tracks.Count} songs this time. Try again later, or open the playlist in the Spotify app on a computer, press Ctrl+A then Ctrl+C, and paste here." : null);
+    }
+
+    // The web player's saved query for a playlist's songs (operation fetchPlaylist). Spotify retires these now and then;
+    // the import then falls back to the embed's 100 songs until this is updated.
+    public const string SpotifyPlaylistQuery = "9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e";
+    public const string SpotifyPlayerApi = "api-partner.spotify.com";
+    private static readonly string SpotifyExtensions = Uri.EscapeDataString($"{{\"persistedQuery\":{{\"version\":1,\"sha256Hash\":\"{SpotifyPlaylistQuery}\"}}}}");
+
+    // One page; a refusal for a moment (rate limit, server error, timeout) is tried once more after a short wait.
+    private async Task<string> SpotifyPageAsync(string id, string token, int offset, CancellationToken ct)
+    {
+        var variables = Uri.EscapeDataString($"{{\"uri\":\"spotify:playlist:{id}\",\"offset\":{offset},\"limit\":{ImportReaders.SpotifyPageSize},\"enableWatchFeedEntrypoint\":false}}");
+        var uri = new Uri($"https://{SpotifyPlayerApi}/pathfinder/v1/query?operationName=fetchPlaylist&variables={variables}&extensions={SpotifyExtensions}");
+        var headers = new Dictionary<string, string> { ["Authorization"] = "Bearer " + token };
+        for (var attempt = 0; ; attempt++)
+        {
+            try { return await http.TextAsync(uri, ct, headers: headers, open: true); }
+            catch (Exception ex) when (attempt == 0 && !ct.IsCancellationRequested
+                && (ex is RateLimitedException or HttpRequestException or TaskCanceledException || ex is SourceStatusException { Status: >= 500 }))
+            {
+                var wait = ex is RateLimitedException { RetryAfter: { } after } && after > TimeSpan.Zero && after <= TimeSpan.FromSeconds(10) ? after : RetryDelay;
+                await Task.Delay(wait, ct);
+            }
+        }
     }
 
     // Songs copied in the Spotify app arrive as one link each; each song's page names it.

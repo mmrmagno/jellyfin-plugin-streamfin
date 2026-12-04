@@ -101,7 +101,7 @@ public static class ImportReaders
         var json = Regex.Match(html, @"<script id=""__NEXT_DATA__""[^>]*>(.*?)</script>", RegexOptions.Singleline, TimeSpan.FromSeconds(2));
         if (!json.Success) throw new ProviderException("Spotify did not send the playlist.");
         using var document = JsonDocument.Parse(json.Groups[1].Value);
-        if (!Path(document.RootElement, "props", "pageProps", "state", "data", "entity", out var entity)) throw new ProviderException("Spotify does not share this playlist.");
+        if (!Path(document.RootElement, "props.pageProps.state.data.entity", out var entity)) throw new ProviderException("Spotify does not share this playlist.");
         var tracks = new List<ImportTrack>();
         if (entity.TryGetProperty("trackList", out var list) && list.ValueKind == JsonValueKind.Array)
             foreach (var item in list.EnumerateArray().Take(TrackLimit))
@@ -113,6 +113,71 @@ public static class ImportReaders
                 tracks.Add(new ImportTrack(Clip(title), Clip(artist), null, ms, null));
             }
         return (Clip(Text(entity, "name") ?? Text(entity, "title") ?? "Spotify playlist"), tracks);
+    }
+
+    // The embed page also hands the visitor an anonymous token for Spotify's own player API, which reads the songs past 100.
+    private static readonly Regex SpotifyTokenShape = new(@"\A[A-Za-z0-9_-]{20,1000}\z", RegexOptions.None, TimeSpan.FromSeconds(1));
+    public static string? SpotifyEmbedToken(string html)
+    {
+        var json = Regex.Match(html, @"<script id=""__NEXT_DATA__""[^>]*>(.*?)</script>", RegexOptions.Singleline, TimeSpan.FromSeconds(2));
+        if (!json.Success) return null;
+        try
+        {
+            using var document = JsonDocument.Parse(json.Groups[1].Value);
+            return Path(document.RootElement, "props.pageProps.state.settings.session", out var session)
+                && Text(session, "accessToken") is { } token && SpotifyTokenShape.IsMatch(token) ? token : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    // One page of a playlist from the player API: its songs (episodes and local files left out), how many it has in all (0
+    // when not said), how many items the page held, and the offset the page says it starts at (null when not said).
+    // A retired saved query ("PersistedQueryNotFound"), a missing playlist and any other answer without items are refused.
+    public static (List<ImportTrack> Tracks, int Total, int Items, int? Offset) ParseSpotifyPlaylistPage(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        if (!Path(document.RootElement, "data.playlistV2.content", out var content) || !content.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+            throw new ProviderException("Spotify did not send the rest of the playlist.");
+        var total = content.TryGetProperty("totalCount", out var count) && count.ValueKind == JsonValueKind.Number && count.TryGetInt32(out var n) && n >= 0 ? n : 0;
+        int? offset = Path(content, "pagingInfo", out var paging) && paging.TryGetProperty("offset", out var o) && o.ValueKind == JsonValueKind.Number && o.TryGetInt32(out var at) ? at : null;
+        var tracks = new List<ImportTrack>();
+        foreach (var item in items.EnumerateArray().Take(TrackLimit))
+        {
+            if (!Path(item, "itemV2.data", out var song) || Text(song, "__typename") != "Track" || Text(song, "name") is not { Length: > 0 } title) continue;
+            var artist = song.TryGetProperty("artists", out var artists) && artists.ValueKind == JsonValueKind.Object && artists.TryGetProperty("items", out var list)
+                && list.ValueKind == JsonValueKind.Array && list.GetArrayLength() > 0 && Path(list[0], "profile", out var profile) ? Text(profile, "name") : null;
+            if (artist is not { Length: > 0 }) continue;
+            var album = Path(song, "albumOfTrack", out var release) ? Text(release, "name") : null;
+            int? ms = Path(song, "trackDuration", out var length) && length.TryGetProperty("totalMilliseconds", out var d) && d.ValueKind == JsonValueKind.Number
+                && d.TryGetInt32(out var x) && x > 0 ? x : null;
+            tracks.Add(new ImportTrack(Clip(title), Clip(artist), album is { Length: > 0 } ? Clip(album) : null, ms, null));
+        }
+        return (tracks, total, items.GetArrayLength(), offset);
+    }
+
+    // Reads a playlist page by page from the player API; page(offset) fetches one. It stops at the end of the playlist (a short
+    // or empty page, or the count it gave), at the track limit, or at a page that starts somewhere else than asked (the same
+    // page over and over would otherwise fill the playlist with copies). The first page failing fails the read; a later one
+    // failing keeps what was read, marked incomplete.
+    public const int SpotifyPageSize = 100;
+    public static async Task<(List<ImportTrack> Tracks, int Total, bool Complete)> ReadSpotifyPagesAsync(Func<int, Task<string>> page, CancellationToken ct)
+    {
+        var tracks = new List<ImportTrack>();
+        var total = 0;
+        for (var offset = 0; offset < TrackLimit; offset += SpotifyPageSize)
+        {
+            try
+            {
+                var read = ParseSpotifyPlaylistPage(await page(offset));
+                if (read.Offset is { } at && at != offset) throw new ProviderException("Spotify sent the wrong part of the playlist.");
+                tracks.AddRange(read.Tracks);
+                total = Math.Max(total, read.Total);
+                if (read.Items < SpotifyPageSize || total > 0 && offset + SpotifyPageSize >= total) return (Trim(tracks), total, true);
+            }
+            catch (Exception ex) when (offset > 0 && !ct.IsCancellationRequested && ex is ProviderException or HttpRequestException or JsonException or TaskCanceledException) { return (Trim(tracks), total, false); }
+        }
+        return (Trim(tracks), total, true);
+        static List<ImportTrack> Trim(List<ImportTrack> list) => list.Count > TrackLimit ? list.Take(TrackLimit).ToList() : list;
     }
 
     public static int? SpotifyTotal(string html)
@@ -379,10 +444,11 @@ public static class ImportReaders
     }
 
     private static string? Text(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-    private static bool Path(JsonElement root, string a, string b, string c, string d, string e, out JsonElement found)
+    // Follows dotted keys ("data.playlistV2.content") through objects; true when an object is at the end.
+    private static bool Path(JsonElement root, string keys, out JsonElement found)
     {
         found = root;
-        foreach (var key in new[] { a, b, c, d, e })
+        foreach (var key in keys.Split('.'))
             if (found.ValueKind != JsonValueKind.Object || !found.TryGetProperty(key, out found)) return false;
         return found.ValueKind == JsonValueKind.Object;
     }
