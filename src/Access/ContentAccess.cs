@@ -7,9 +7,11 @@ namespace StreamFin;
 public sealed class ContentAccess(ILibraryManager library, AniListCatalog catalog)
 {
     private readonly Dictionary<int, bool> decisions = new();
-    public Guid ChannelId => library.GetNewItemId("Channel Anime", typeof(MediaBrowser.Controller.Channels.Channel));
-    public Guid FilmChannelId => library.GetNewItemId("Channel " + FilmChannel.ChannelName, typeof(MediaBrowser.Controller.Channels.Channel));
-    public Guid MusicChannelId => library.GetNewItemId("Channel " + MusicChannel.ChannelName, typeof(MediaBrowser.Controller.Channels.Channel));
+    public Guid ChannelId => Id(library, "Anime");
+    public Guid FilmChannelId => Id(library, FilmChannel.ChannelName);
+    public Guid MusicChannelId => Id(library, MusicChannel.ChannelName);
+    public static Guid[] ChannelIds(ILibraryManager library) => [Id(library, "Anime"), Id(library, FilmChannel.ChannelName), Id(library, MusicChannel.ChannelName)];
+    private static Guid Id(ILibraryManager library, string name) => library.GetNewItemId("Channel " + name, typeof(MediaBrowser.Controller.Channels.Channel));
     // Guid.Empty comes from requests without a parent or start item; GetItemById throws on it.
     public bool IsOurs(Guid id) => id != Guid.Empty && (IsChannel(id) || library.GetItemById(id)?.ChannelId is { } channel && IsChannel(channel));
     public bool IsChannel(Guid id) => id == ChannelId || id == FilmChannelId || id == MusicChannelId;
