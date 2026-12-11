@@ -47,6 +47,7 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<SubsonicAuth>();
         services.AddSingleton(_ => new MusicLibraryStore());
         services.AddSingleton<PlaylistImport>();
+        services.AddHostedService<ChannelGrants>();
         services.AddSingleton<MusicSaver>();
         services.AddHostedService(provider => provider.GetRequiredService<MusicSaver>());
         services.AddSingleton<IAnimeSource, HiAnimeSource>();

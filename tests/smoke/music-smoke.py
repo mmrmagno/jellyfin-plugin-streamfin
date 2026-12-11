@@ -22,6 +22,8 @@ def arcod_head(isrc, seconds):
     hits = [t for t in items if t['streamable'] and (t.get('isrc') or '').lower() == isrc.lower() and abs(t['duration'] - seconds) <= 10]
     best = min(hits, key=lambda t: (abs(t['duration'] - seconds), 1 if t.get('version') else 0))
     return get(json.loads(get('https://arcod.xyz/api/player/stream/%d?quality=6' % best['id']))['url'], Range='bytes=0-65535')
+
+
 state = json.loads(pathlib.Path(args.state).read_text())
 config_path = '/Plugins/a74fdb2e-938f-483b-b2ef-f527e14ff724/Configuration'
 
@@ -60,6 +62,25 @@ for _ in range(20):
 channel = next(c for c in channels if c['Name'] == 'Music')
 assert not any(c['Name'] == 'Music' for c in ok('/Channels?UserId=' + other['id'], other['token'])['Items'])
 print('PASS: viewer sees Music, other user does not', flush=True)
+
+# Jellyfin's "Add user" page hides every channel from a new user. Saving StreamFin's settings gives an allowed user its channels.
+policy = ok('/Users/' + viewer['id'], admin)['Policy']
+try:
+    ok('/Users/' + viewer['id'] + '/Policy', admin, {**policy, 'EnableAllChannels': False, 'EnabledChannels': []})
+    assert not any(c['Name'] == 'Music' for c in ok('/Channels?UserId=' + viewer['id'], viewer['token'])['Items'])
+    ok(config_path, admin, ok(config_path, admin))
+    for _ in range(20):
+        if any(c['Name'] == 'Music' for c in ok('/Channels?UserId=' + viewer['id'], viewer['token'])['Items']):
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError('saving the settings did not give the viewer the Music channel')
+    granted = ok('/Users/' + viewer['id'], admin)['Policy']
+    assert not granted['EnableAllChannels'] and channel['Id'] in {c.replace('-', '') for c in granted['EnabledChannels']}, granted['EnabledChannels']
+    assert not any(c['Name'] == 'Music' for c in ok('/Channels?UserId=' + other['id'], other['token'])['Items'])
+finally:
+    ok('/Users/' + viewer['id'] + '/Policy', admin, policy)
+print('PASS: saving the settings gives an allowed user the channels Jellyfin hid, and no one else', flush=True)
 
 base = '/Items?userId=' + viewer['id'] + '&recursive=true&limit=20&searchTerm=daft%20punk%20discovery'
 albums = ok(base + '&includeItemTypes=MusicAlbum', viewer['token'])['Items']

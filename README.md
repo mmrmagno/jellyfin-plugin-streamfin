@@ -62,7 +62,7 @@ It works on TV apps too. It started as AniFin (anime only) and grew into StreamF
 **Search and access**
 - Jellyfin's search also finds online titles, tagged *Streamable*. A switch turns this off.
 - A search started on a catalog page searches only that catalog.
-- Only the users you tick see the channels.
+- Only the users you tick see the channels. They are given StreamFin's channels in Jellyfin's user settings, which hides channels from users made on its "Add user" page.
 
 **Layout**
 - **Show in Jellyfin** picks the layout: the three separate channels (the default), one **StreamFin** entry with

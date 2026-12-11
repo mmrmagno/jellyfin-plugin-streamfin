@@ -830,6 +830,13 @@ Check(arcodHits.Count == 5 && arcodHits[0] is { Id: 5120486, Version: "Radio Edi
 Check(arcodHits[1].Gain == new ReplayGain(-5.65, null, 0.979767, null) && arcodHits[2].Gain is null && arcodHits[0].Gain is null,
     "ARCOD's ReplayGain is read from its search, and out of range values are dropped");
 Reject(() => Arcod.ParseSearch("""{"success":false,"error":"nope"}"""), "an ARCOD search in another format is refused");
+Guid[] streamFinChannels = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+var otherChannel = Guid.NewGuid();
+Check(ChannelGrants.With(new MediaBrowser.Model.Users.UserPolicy { EnableAllChannels = false, EnabledChannels = [otherChannel] }, streamFinChannels) is { Length: 4 } granted
+    && granted.Contains(otherChannel) && streamFinChannels.All(granted.Contains)
+    && ChannelGrants.With(new MediaBrowser.Model.Users.UserPolicy { EnableAllChannels = true, EnabledChannels = [] }, streamFinChannels) is null
+    && ChannelGrants.With(new MediaBrowser.Model.Users.UserPolicy { EnableAllChannels = false, EnabledChannels = [.. streamFinChannels, otherChannel] }, streamFinChannels) is null,
+    "an allowed user Jellyfin hides channels from gets StreamFin's channels added, keeping the others, and nothing changes when they already see them");
 var oneMoreTime = new MusicTrack("1", "One More Time", [new MusicArtistRef("a", "Daft Punk")], "r", null, 320_000, "GBDUW0000053", false, null, null);
 Check(Arcod.Pick(arcodHits, oneMoreTime)?.Id == 1068442, "ARCOD's song is the one with the same ISRC and the closest length, never one it cannot stream");
 Check(Arcod.Pick(arcodHits, oneMoreTime with { Isrc = "USIR10211559" }) is null, "a song ARCOD does not list under its ISRC is not matched by name");
