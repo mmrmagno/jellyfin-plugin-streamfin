@@ -20,10 +20,9 @@ public sealed record AudioTicket(string TrackId, string Source, Uri Upstream, st
 
 public sealed record YouTubeHit(string Id, string Title, string Channel, double? Duration);
 
-// Finds where a song can play from right now, best first: this server's own copy, the catalog's FLAC, then YouTube.
-// A source that is down is skipped at once, and the whole search stays well inside the minute players and proxies
-// wait for an answer.
-public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache songs, YtDlp tools, MonochromeHealth health, ILogger<MusicAudio> logger)
+// Finds where a song can play from: this server's own copy first, then the sources in the configured order. A source
+// that is down is skipped at once, and the search stays well inside the minute players wait for an answer.
+public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache songs, YtDlp tools, MonochromeHealth health, Arcod arcod, ILogger<MusicAudio> logger)
 {
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(40);
     // A healthy catalog answers in well under this; past it, YouTube starts looking in parallel.
@@ -31,14 +30,29 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
     private static readonly MemoryCache Tickets = new(new MemoryCacheOptions { SizeLimit = 20000 });
     private static readonly MemoryCache Matches = new(new MemoryCacheOptions { SizeLimit = 20000 });
     private static readonly MemoryCache Failures = new(new MemoryCacheOptions { SizeLimit = 20000 });
+    // Why YouTube last had nothing for a song, so a play that fails can say so.
+    private static readonly MemoryCache Reasons = new(new MemoryCacheOptions { SizeLimit = 20000 });
     // Players ask for one song several times at once; they share a single YouTube lookup.
     private static readonly ConcurrentDictionary<string, Task<AudioTicket?>> Searching = new();
     private readonly CatalogBreaker youtube = new() { Name = "YouTube", Logger = logger };
 
     public SourceStatus YouTubeStatus(DateTime now) => youtube.Status(now);
 
-    public static string[] PlayOrder => Plugin.Ordered(Plugin.Instance?.Configuration.MusicPlayOrder, "monochrome", "youtube");
-    public static bool YouTubeFirst => PlayOrder[0] == "youtube";
+    public static string[] PlayOrder => Order(Plugin.Instance?.Configuration.MusicPlayOrder);
+    public static bool YouTubeFirst => Array.IndexOf(PlayOrder, "youtube") < Array.IndexOf(PlayOrder, "monochrome");
+    public static bool ArcodAhead => Arcod.On && Array.IndexOf(PlayOrder, "arcod") < Array.IndexOf(PlayOrder, "youtube");
+
+    // An order saved before ARCOD existed gets it just ahead of YouTube.
+    public static string[] Order(string[]? saved)
+    {
+        var order = Plugin.Ordered(saved, "monochrome", "arcod", "youtube").ToList();
+        if (saved is null || !saved.Contains("arcod"))
+        {
+            order.Remove("arcod");
+            order.Insert(order.IndexOf("youtube"), "arcod");
+        }
+        return order.ToArray();
+    }
     // Ranked first, YouTube gets this long before Monochrome is asked instead; a whole song through a VPN usually takes 15-20 s.
     private static readonly TimeSpan YouTubeTurn = TimeSpan.FromSeconds(30);
     public static bool MonochromeOn => Plugin.Instance?.Configuration.MusicMonochrome != false;
@@ -66,15 +80,15 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
         if (only is null or "disk" && songs.Kept(track.Id) is { } container && (container == "flac" || AllowLossy))
         {
             // A lossy copy kept from an outage plays at once, and is replaced by the FLAC in the background once the
-            // catalog sends it. A catalog that hangs without being marked down is asked once per song in 10 minutes,
-            // so no play or seek waits on it.
-            if (container != "flac" && only is null && MonochromeOn && !YouTubeFirst && !catalog.Down && !HasFailed(track.Id, "upgrade"))
+            // catalog or ARCOD sends it. A source that hangs without being marked down is asked once per song in 10
+            // minutes, so no play or seek waits on it.
+            if (container != "flac" && only is null && (MonochromeOn && !YouTubeFirst && health.AudioUsable || ArcodAhead) && !HasFailed(track.Id, "upgrade"))
             {
                 Failures.Set(track.Id + ":upgrade", true, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(10) });
                 _ = Task.Run(async () =>
                 {
                     using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                    try { await UpgradeAsync(track, limit.Token); }
+                    try { await UpgradeAsync(track, limit.Token, playing: true); }
                     catch (Exception ex) when (ex is ProviderException or HttpRequestException or IOException or OperationCanceledException) { }
                 }, CancellationToken.None);
             }
@@ -89,49 +103,86 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
         budget.CancelAfter(Budget);
         var lossy = AllowLossy && YtDlp.Wanted && Searchable(track) && !HasFailed(track.Id, "youtube") && only is null or "youtube";
         if (lossy && !YtDlp.Ready) tools.Kick();
-        lossy = lossy && YtDlp.Ready && youtube.Allow(DateTime.UtcNow);
-        // Ranked first, YouTube gets the song, and Monochrome is only asked when YouTube does not have it in time.
-        var triedYouTube = false;
-        if (lossy && YouTubeFirst)
-        {
-            using var turn = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-            turn.CancelAfter(YouTubeTurn);
-            if (await YouTubeAsync(track, turn.Token) is { } first) return Remember(first);
-            (lossy, triedYouTube) = (false, true);
-        }
-        var useCatalog = UseCatalog(only, lossy || triedYouTube, health.Usable, HasFailed(track.Id, "monochrome"), MonochromeOn);
-        Task<AudioTicket?>? flac = useCatalog ? MonochromeAsync(track, lossy, budget.Token) : null;
-        using var stopYouTube = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
-        Task<AudioTicket?>? backup = null;
-        if (flac is not null)
-        {
-            await Task.WhenAny(flac, Task.Delay(Head, budget.Token).ContinueWith(_ => { }, TaskScheduler.Default));
-            if (!flac.IsCompleted && lossy) backup = YouTubeAsync(track, stopYouTube.Token);
-            // Whichever answers first plays, so a catalog that hangs costs nothing once YouTube has the song; the
-            // FLAC still wins whenever it is there.
-            if (backup is not null && await Task.WhenAny(flac, backup) == backup && !flac.IsCompleted && await backup is { } early)
-                return Remember(early);
-            if (await flac is { } ticket)
-            {
-                stopYouTube.Cancel();
-                return Remember(ticket);
-            }
-        }
-        if (lossy && (backup ??= YouTubeAsync(track, stopYouTube.Token)) is { } search && await search is { } found) return Remember(found);
-        if (!MonochromeOn && !lossy)
-            throw new ProviderException("This song cannot be played right now: Monochrome is switched off in the StreamFin settings and YouTube cannot play it.");
-        throw new ProviderException(lossy || triedYouTube || !AllowLossy
-            ? "This song cannot be played right now: the music catalog is not answering and no other source has it."
-            : !YtDlp.Wanted
-            ? "This song cannot be played right now: the music catalog is not answering. Turning on the YouTube fallback in the StreamFin settings lets songs play anyway."
-            : YtDlp.Problem is { } problem
-            ? "This song cannot be played right now: the music catalog is not answering and YouTube is not working on this server. " + problem
-            : "This song cannot be played right now: the music catalog is not answering and YouTube is still being set up.");
+        // With no other source for the song, YouTube is asked even while it counts as down: a failure costs a few
+        // seconds, skipping it costs the song.
+        var catalogCanPlay = MonochromeOn && health.AudioUsable && !HasFailed(track.Id, "monochrome") && only is null or "monochrome";
+        lossy = lossy && YtDlp.Ready && (youtube.Allow(DateTime.UtcNow) || !catalogCanPlay);
+        var useArcod = Arcod.On && !HasFailed(track.Id, "arcod") && only is null or "arcod";
+        var useCatalog = UseCatalog(only, lossy || useArcod, health.Usable, HasFailed(track.Id, "monochrome"), MonochromeOn, health.AudioLocked);
+        var order = PlayOrder.Where(source => source switch { "monochrome" => useCatalog, "arcod" => useArcod, "youtube" => lossy, _ => false }).ToArray();
+        if (await FirstAsync(track, order, 0, budget.Token) is { } found) return Remember(found);
+        throw new ProviderException(Unplayable(MonochromeWhy(useCatalog), AllowLossy && YtDlp.Wanted ? YouTubeWhy(track) : null, Arcod.On ? ArcodWhy(track) : null));
     }
 
-    // Whether to ask Monochrome for a song. With YouTube to fall back on, a Monochrome that is not healthy is skipped
-    // at once, with no head start to wait out. Switched off, it is never asked.
-    public static bool UseCatalog(string? only, bool lossy, bool usable, bool failed, bool on) => on && only is null or "monochrome" && !(lossy && (!usable || failed));
+    // Monochrome gets a head start, then the remaining sources race it; its FLAC still wins whenever it answers.
+    private async Task<AudioTicket?> FirstAsync(MusicTrack track, string[] order, int i, CancellationToken ct)
+    {
+        if (i >= order.Length || ct.IsCancellationRequested) return null;
+        var last = i == order.Length - 1;
+        switch (order[i])
+        {
+            case "youtube":
+                if (last) return await YouTubeAsync(track, ct);
+                using (var turn = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    turn.CancelAfter(YouTubeTurn);
+                    if (await YouTubeAsync(track, turn.Token) is { } first) return first;
+                }
+                return await FirstAsync(track, order, i + 1, ct);
+            case "arcod":
+                return await arcod.FindAsync(track, ct) ?? await FirstAsync(track, order, i + 1, ct);
+            default:
+                var flac = MonochromeAsync(track, !last, ct);
+                if (last) return await flac;
+                await Task.WhenAny(flac, Task.Delay(Head, ct).ContinueWith(_ => { }, TaskScheduler.Default));
+                using (var stop = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    var rest = flac.IsCompleted ? null : FirstAsync(track, order, i + 1, stop.Token);
+                    if (rest is not null && await Task.WhenAny(flac, rest) == rest && !flac.IsCompleted && await rest is { } early) return early;
+                    if (await flac is { } ticket)
+                    {
+                        stop.Cancel();
+                        return ticket;
+                    }
+                    return await (rest ?? FirstAsync(track, order, i + 1, ct));
+                }
+        }
+    }
+
+    private static string ArcodWhy(MusicTrack track) => HasFailed(track.Id, "arcod") ? "its ARCOD copy stopped working a few minutes ago, so it is not tried again yet"
+        : Arcod.Reason(track.Id) ?? "ARCOD did not answer in time";
+
+    // What kept Monochrome from playing a song, in words for the person whose play failed.
+    private string MonochromeWhy(bool asked) => !MonochromeOn ? "Monochrome is switched off in the StreamFin settings"
+        : health.AudioLocked ? MonochromeHealth.LockedReason.TrimEnd('.')
+        : !health.Usable ? "the music catalog is not answering"
+        : asked ? "Monochrome could not send it" : "Monochrome could not send it a few minutes ago";
+
+    // What kept YouTube from playing it, most specific first.
+    private string YouTubeWhy(MusicTrack track) => !Searchable(track) ? "YouTube needs the song's title, artist and length, which the catalog did not send"
+        : HasFailed(track.Id, "youtube") ? "its YouTube copy stopped working a few minutes ago, so it is not tried again yet"
+        : YtDlp.Problem is { } problem ? "YouTube is not working on this server: " + problem.TrimEnd('.')
+        : !YtDlp.Ready ? "YouTube is still being set up on this server"
+        : Reasons.TryGetValue<string>(track.Id, out var reason) ? reason!
+        : youtube.Status(DateTime.UtcNow) is { State: not SourceHealth.Healthy, LastError: { } error } ? "YouTube failed several times in a row (" + error.TrimEnd('.') + ")"
+        : "YouTube did not answer in time";
+
+    public static string Unplayable(string monochrome, string? youtube, string? arcod = null)
+    {
+        string[] reasons = [monochrome, .. arcod is null ? [] : new[] { arcod }, .. youtube is null ? [] : new[] { youtube }];
+        var why = reasons.Length == 1 ? reasons[0] : string.Join(", ", reasons[..^1]) + ", and " + reasons[^1];
+        return youtube is null
+            ? $"This song cannot be played right now: {why}. Turning on YouTube under Music in the StreamFin settings lets songs play anyway."
+            : $"This song cannot be played right now: {why}.";
+    }
+
+    private static void Remember(string trackId, string reason) =>
+        Reasons.Set(trackId, reason, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(30) });
+
+    // Whether to ask Monochrome for a song. With another source to fall back on, a Monochrome that is not healthy is skipped
+    // at once, with no head start to wait out. Switched off, or locked behind its playback check, it is never asked.
+    public static bool UseCatalog(string? only, bool lossy, bool usable, bool failed, bool on, bool locked = false)
+        => on && !locked && only is null or "monochrome" && !(lossy && (!usable || failed));
 
     // A YouTube search for a well-known song, through the proxy when one is set: null when it works, otherwise why not.
     public async Task<string?> TestYouTubeAsync(CancellationToken ct)
@@ -165,20 +216,24 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
     {
         var kept = songs.Kept(track.Id);
         if (kept == "m4a") return await UpgradeAsync(track, ct);
-        if (kept is not null || !MonochromeOn || YouTubeFirst || MusicCache.Fetching(track.Id) || HasFailed(track.Id, "monochrome") || catalog.Down) return false;
+        if (kept is not null || !MonochromeOn || YouTubeFirst || MusicCache.Fetching(track.Id) || HasFailed(track.Id, "monochrome") || !health.AudioUsable) return false;
         if (await MonochromeAsync(track, true, ct, TimeSpan.FromSeconds(20)) is not { } flac) return false;
         songs.Warm(flac);
         return MusicCache.Fetching(track.Id);
     }
 
-    // A song kept lossy from an outage, fetched again as the catalog's FLAC when the catalog has it and answers
-    // quickly. True once that download is under way; the lossy copy plays until it is done.
-    public async Task<bool> UpgradeAsync(MusicTrack track, CancellationToken ct)
+    // ARCOD is only asked while the song is being played, never ahead of time.
+    public async Task<bool> UpgradeAsync(MusicTrack track, CancellationToken ct, bool playing = false)
     {
-        if (!MonochromeOn || YouTubeFirst || songs.Kept(track.Id) != "m4a" || MusicCache.Fetching(track.Id) || HasFailed(track.Id, "monochrome") || catalog.Down) return false;
-        if (await MonochromeAsync(track, true, ct, TimeSpan.FromSeconds(20)) is not { } flac) return false;
+        if (songs.Kept(track.Id) != "m4a" || MusicCache.Fetching(track.Id)) return false;
+        var flac = MonochromeOn && !YouTubeFirst && !HasFailed(track.Id, "monochrome") && health.AudioUsable
+            ? await MonochromeAsync(track, true, ct, TimeSpan.FromSeconds(20)) : null;
+        if (flac is null && playing && ArcodAhead && !HasFailed(track.Id, "arcod")) flac = await arcod.FindAsync(track, ct);
+        if (flac is null) return false;
         songs.Warm(flac);
-        return MusicCache.Fetching(track.Id);
+        if (!MusicCache.Fetching(track.Id)) return false;
+        if (flac.Source == "arcod") logger.LogInformation("StreamFin music: {Track} is being replaced by ARCOD's FLAC in the song cache", track.Id);
+        return true;
     }
 
     // A lossy copy kept on disk has no address of its own; this one is refused by every request policy.
@@ -207,26 +262,30 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
         if (id is null) return null;
         var upstream = MusicCatalog.StreamUri(id);
         var ticket = new AudioTicket(track.Id, "monochrome", upstream, "flac");
-        if (!fallback) return ticket;
-        if (!health.Breaker.Allow(DateTime.UtcNow)) return null;
+        // On its own, the catalog is chosen without a check while its songs have been starting; otherwise one byte
+        // first, so a song locked behind the playback check is never handed to a player.
+        if (!fallback && health.AudioConfirmed) return ticket;
+        if (fallback && !health.Breaker.Allow(DateTime.UtcNow)) return null;
         var left = patience - (DateTime.UtcNow - started);
-        if (left < TimeSpan.FromSeconds(1)) return null;
+        if (left < TimeSpan.FromSeconds(1)) return fallback ? null : ticket;
         var asked = DateTime.UtcNow;
         try
         {
             using var response = await http.MediaAsync(upstream, left, ct, "bytes=0-0");
+            health.Answered(response.StatusCode);
             if (response.StatusCode is HttpStatusCode.PartialContent or HttpStatusCode.OK)
             {
                 health.Breaker.Success(DateTime.UtcNow, DateTime.UtcNow - asked, MonochromeProbe.AudioSlow);
                 return ticket;
             }
+            if (MonochromeHealth.Asks(response.StatusCode)) return null;
             if ((int)response.StatusCode >= 500) health.Breaker.Failure(DateTime.UtcNow, "audio HTTP " + (int)response.StatusCode);
-            return null;
+            return fallback ? null : ticket;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or ProviderException or OperationCanceledException)
         {
             if (limit is null && (CatalogBreaker.IsOutage(ex, ct) || ex is OperationCanceledException)) health.Breaker.Failure(DateTime.UtcNow, "audio " + CatalogBreaker.Cause(ex));
-            return null;
+            return fallback || ct.IsCancellationRequested ? null : ticket;
         }
     }
 
@@ -256,14 +315,19 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
             if (!songs.Keeps && YtDlp.ProxySetting is not null) throw new ProviderException("The YouTube proxy needs the song cache, which is turned off in the StreamFin settings.");
             if (!Matches.TryGetValue<string>(track.Id, out var video))
             {
-                var json = await tools.RunAsync(YtDlp.SearchArguments(deno, $"{track.Artists[0].Name} - {track.Title}"), TimeSpan.FromSeconds(20), ct);
+                var json = await tools.RunAsync(YtDlp.SearchArguments(deno, $"{track.Artists[0].Name} - {Bare(track.Title)}"), TimeSpan.FromSeconds(20), ct);
                 var best = Best(ParseSearch(json), track);
                 video = best?.Id ?? "";
                 if (best is null) logger.LogInformation("StreamFin music: YouTube has no copy of {Track} that matches its title, artist and length", track.Id);
+                Reasons.Remove(track.Id);
                 // A song YouTube does not have is not searched for again for a while.
                 Matches.Set(track.Id, video, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = best is null ? TimeSpan.FromMinutes(30) : TimeSpan.FromDays(1) });
             }
-            if (video is not { Length: > 0 }) return null;
+            if (video is not { Length: > 0 })
+            {
+                Remember(track.Id, "YouTube has no video that matches its title, artist and length");
+                return null;
+            }
             // yt-dlp keeps the song itself and it plays from disk: behind a proxy, the address it would hand over only
             // works inside its own run. Without a song cache the address is played directly, as before.
             if (songs.Keeps)
@@ -292,6 +356,8 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
         catch (Exception ex)
         {
             if (ex is ToolFailedException) youtube.Failure(DateTime.UtcNow, ex.Message);
+            Remember(track.Id, ex is not ProviderException ? "YouTube did not answer in time"
+                : ex.Message.StartsWith("YouTube", StringComparison.Ordinal) ? ex.Message.TrimEnd('.') : "YouTube could not fetch it: " + ex.Message.TrimEnd('.'));
             logger.LogInformation("StreamFin music: YouTube has no copy of {Track} ({Reason})", track.Id, ex is ProviderException ? ex.Message : ex.GetType().Name);
             return null;
         }
@@ -328,12 +394,33 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
     // Versions that are not the recording unless the song itself says so.
     private static readonly string[] Other = ["live", "remix", "cover", "sped up", "slowed", "nightcore", "karaoke", "instrumental", "acoustic", "8d", "reverb", "mashup", "bass boosted", "reaction", "tutorial", "lesson", "shorts"];
 
+    // What an album adds to a song's title about its edition: " - 2011 Remaster", " - Full Length Version",
+    // "(Remastered 2009)", " - Mono". YouTube's copies mostly leave it out. A version that is a different recording
+    // (live, remix, acoustic, demo...) is never dropped.
+    private static readonly Regex Edition = new(@"\s*(?:\s-\s+([^-]+)|[\(\[]([^\)\]]+)[\)\]])\s*\z", RegexOptions.None, TimeSpan.FromSeconds(1));
+    private static readonly string[] EditionWords = ["remaster", "remastered", "mono", "stereo", "version", "full length", "single", "deluxe", "bonus", "edit", "mix", "album", "original"];
+
+    public static string Bare(string title)
+    {
+        var bare = title.Trim();
+        for (var i = 0; i < 3 && Edition.Match(bare) is { Success: true } found; i++)
+        {
+            var words = Normalize(found.Groups[1].Success ? found.Groups[1].Value : found.Groups[2].Value);
+            if (!EditionWords.Any(w => Has(words, w)) || Other.Append("demo").Any(w => Has(words, w))) break;
+            bare = bare[..found.Index].TrimEnd();
+        }
+        return bare.Length > 0 ? bare : title.Trim();
+    }
+
     public static int? Score(YouTubeHit hit, MusicTrack track)
     {
-        if (track.DurationMs is not > 0 || hit.Duration is not double duration || Math.Abs(duration - track.DurationMs.Value / 1000.0) > 3) return null;
+        // Another master of the same recording (a remaster's longer fade, more silence) can run a few seconds apart:
+        // the artist's own upload may be 6 s off, anyone else's 3 s.
+        if (track.DurationMs is not > 0 || hit.Duration is not double duration || Math.Abs(duration - track.DurationMs.Value / 1000.0) > 6) return null;
+        var off = Math.Abs(duration - track.DurationMs.Value / 1000.0);
         var title = Normalize(track.Title);
         var candidate = Normalize(hit.Title);
-        var main = Normalize(Regex.Replace(track.Title, @"\s*[\(\[].*?[\)\]]", "", RegexOptions.None, TimeSpan.FromSeconds(1)));
+        var main = Normalize(Regex.Replace(Bare(track.Title), @"\s*[\(\[].*?[\)\]]", "", RegexOptions.None, TimeSpan.FromSeconds(1)));
         if (main.Length == 0 || !candidate.Contains(main, StringComparison.Ordinal)) return null;
         var artist = Normalize(track.Artists.FirstOrDefault()?.Name ?? "");
         var channel = Normalize(hit.Channel);
@@ -346,15 +433,27 @@ public sealed class MusicAudio(SafeHttp http, MusicCatalog catalog, MusicCache s
             if (!channel.EndsWith(" topic", StringComparison.Ordinal) || candidate != title || Math.Abs(duration - track.DurationMs.Value / 1000.0) > 2) return null;
             score -= 5;
         }
+        var joined = channel.Replace(" ", "");
+        var own = artist.Length > 0 && (channel == artist + " topic" || channel == artist
+            || joined == artist.Replace(" ", "") + "vevo" || joined == artist.Replace(" ", "") + "official");
+        if (off > 3 && !own) return null;
         // YouTube's automatic "Artist - Topic" uploads are the album audio itself.
         if (channel == artist + " topic") score += 50;
-        else if (artist.Length > 0 && (channel == artist || channel.Replace(" ", "") == artist.Replace(" ", "") + "vevo")) score += 25;
+        else if (own) score += 25;
         if (candidate.Contains("official audio", StringComparison.Ordinal)) score += 10;
         if (candidate.Contains("official video", StringComparison.Ordinal) || candidate.Contains("music video", StringComparison.Ordinal)) score -= 5;
+        // A live, remix, acoustic or other version is another recording: it never stands in for the song, nor the
+        // song for it, however official the upload.
         foreach (var word in Other)
-            if (Has(candidate, word) && !Has(title, word)) score -= 40;
-        score -= (int)Math.Round(Math.Abs(duration - track.DurationMs.Value / 1000.0) * 2);
+            if (Has(candidate, word) != Has(title, word) && !Has(artist, word) && !Has(main, word)) return null;
+        score -= (int)Math.Round(off * 2);
         return score;
+    }
+
+    public static bool SameVersion(string a, string b)
+    {
+        var (x, y) = (Normalize(a), Normalize(b));
+        return Other.Append("demo").All(word => Has(x, word) == Has(y, word));
     }
 
     public static YouTubeHit? Best(IReadOnlyList<YouTubeHit> hits, MusicTrack track)

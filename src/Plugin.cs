@@ -60,6 +60,8 @@ public sealed class Configuration : BasePluginConfiguration
     public int MusicCacheMb { get; set; } = 4096;
     // When no FLAC source answers, a song may play from a lossy one (YouTube's AAC) instead of failing.
     public bool MusicAllowLossy { get; set; } = true;
+    // Off by default: a third-party site that may close.
+    public bool MusicArcod { get; set; }
     // YouTube needs yt-dlp and deno on the server; this setting lets the plugin fetch and update them.
     public bool MusicYouTube { get; set; }
     // Empty means the copies the plugin keeps in its own data folder.

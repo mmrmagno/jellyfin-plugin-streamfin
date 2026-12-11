@@ -16,6 +16,15 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:18096')
 parser.add_argument('--state', default='.test-state/session.secret')
 args = parser.parse_args()
+
+# The first 64 KiB of the FLAC ARCOD sends for a recording, chosen as StreamFin chooses it.
+def arcod_head(isrc, seconds):
+    def get(url, **headers):
+        return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0', **headers}), timeout=60).read()
+    items = json.loads(get('https://arcod.xyz/api/get-music?' + urllib.parse.urlencode({'q': isrc, 'offset': 0})))['data']['tracks']['items']
+    hits = [t for t in items if t['streamable'] and (t.get('isrc') or '').lower() == isrc.lower() and abs(t['duration'] - seconds) <= 10]
+    best = min(hits, key=lambda t: (abs(t['duration'] - seconds), 1 if t.get('version') else 0))
+    return get(json.loads(get('https://arcod.xyz/api/player/stream/%d?quality=6' % best['id']))['url'], Range='bytes=0-65535')
 state = json.loads(pathlib.Path(args.state).read_text())
 config_path = '/Plugins/a74fdb2e-938f-483b-b2ef-f527e14ff724/Configuration'
 REST = args.url + '/StreamFin/rest/'
@@ -51,7 +60,7 @@ password = secrets.token_hex(12)
 other_password = secrets.token_hex(12)
 config = jellyfin(config_path, admin)
 original = dict(config)
-config.update({'Enabled': True, 'MusicEnabled': True, 'MusicApiUrl': '', 'AllowedUserIds': sorted(set(config.get('AllowedUserIds') or []) - {other['id']} | {viewer['id']}), 'SubsonicEnabled': True,
+config.update({'Enabled': True, 'MusicEnabled': True, 'MusicApiUrl': '', 'MusicArcod': True, 'AllowedUserIds': sorted(set(config.get('AllowedUserIds') or []) - {other['id']} | {viewer['id']}), 'SubsonicEnabled': True,
                'SubsonicPasswords': [{'UserId': viewer['id'], 'Password': password}, {'UserId': other['id'], 'Password': other_password}]})
 jellyfin(config_path, admin, config)
 me = credentials(viewer_name, password)
@@ -98,9 +107,7 @@ try:
 
     status, headers, body = call('stream', me, raw=True, id=song['id'], headers={'Range': 'bytes=0-65535'})
     assert status == 206 and headers.get_content_type() == 'audio/flac' and body[:4] == b'fLaC' and len(body) == 65536
-    upstream = urllib.request.urlopen(urllib.request.Request('https://tracks.monochrome.st/track/' + song['id'].rsplit('-', 1)[1],
-                                                             headers={'User-Agent': 'Mozilla/5.0', 'Range': 'bytes=0-65535'}), timeout=60).read()
-    assert body == upstream, 'stream did not pass the catalog bytes through unchanged'
+    assert body == arcod_head(song['isrc'][0], song['duration']), 'stream did not pass the bytes from ARCOD through unchanged'
     # Gain is read from the first stream in the background and kept in memory, so poll for it briefly.
     gain = None
     for _ in range(30):
@@ -121,7 +128,7 @@ try:
     assert status == 206 and body == b'\xff\xfb' and abs(total - song['duration'] * 128 * 125) < 128 * 125, (status, headers['Content-Range'])
     status, headers, body = call('stream', me, raw=True, limit=16384, id=song['id'], format='mp3', maxBitRate='128', headers={'Range': f'bytes={total // 2}-'})
     assert status == 206 and headers['Content-Range'] == f'bytes {total // 2}-{total - 1}/{total}' and b'\xff\xfb' in body[:2048]
-    print('PASS: stream is the catalog FLAC byte for byte and teaches the song its ReplayGain; mp3 is converted on request, with ranges for iOS', flush=True)
+    print('PASS: stream is the FLAC from ARCOD byte for byte and teaches the song its ReplayGain; mp3 is converted on request, with ranges for iOS', flush=True)
 
     lyrics = call('getLyricsBySongId', me, id=song['id'])['lyricsList']['structuredLyrics'][0]
     assert lyrics['synced'] and lyrics['line'] and 'start' in lyrics['line'][-1]

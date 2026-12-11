@@ -3,7 +3,7 @@
 #   --phase warm     with the catalog reachable: open one album, play one song whole (the only full
 #                    download), star and scrobble it, fetch its lyrics and cover. Notes the ids in --memo.
 #   --phase outage   after restarting the same container with the catalog unreachable, for example
-#                    `docker run ... --add-host tracks.monochrome.st:192.0.2.1` (TEST-NET-1: connections
+#                    `docker run ... --add-host apiv2.monochrome.st:192.0.2.1` (TEST-NET-1: connections
 #                    hang, as during a real outage). Everything warmed must answer at once from what the
 #                    server kept on disk, and the stream must be the same bytes; something new must fail
 #                    fast with a readable message instead of a raw HTTP status.

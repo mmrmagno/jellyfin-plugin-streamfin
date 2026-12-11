@@ -40,6 +40,7 @@ public sealed class ServiceRegistration : IPluginServiceRegistrator
         services.AddSingleton<MusicMix>();
         services.AddSingleton<MusicCache>();
         services.AddSingleton<YtDlp>();
+        services.AddSingleton<Arcod>();
         services.AddSingleton<MusicAudio>();
         services.AddSingleton<MusicPrefetch>();
         services.AddSingleton<MusicArtCache>();

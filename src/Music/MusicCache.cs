@@ -48,7 +48,7 @@ public sealed class MusicCache(SafeHttp http, ILogger<MusicCache> logger)
     public static readonly string[] Containers = ["flac", "m4a"];
     private const string Incoming = "incoming";
     private static bool Keepable(AudioTicket ticket) => MusicCatalog.IsId(ticket.TrackId) && Containers.Contains(ticket.Container)
-        && (ticket.Lossless ? MusicCatalog.IsStream(ticket.Upstream) : MusicAudio.IsAudioAddress(ticket.Upstream));
+        && (ticket.Lossless ? MusicCatalog.IsStream(ticket.Upstream) || Arcod.IsStream(ticket.Upstream) : MusicAudio.IsAudioAddress(ticket.Upstream));
 
     // What a song on this server is stored as, once its download has begun.
     public static string? Container(string trackId) => Entries.TryGetValue(trackId, out var entry) ? entry.Container : null;
@@ -367,7 +367,8 @@ public sealed class MusicCache(SafeHttp http, ILogger<MusicCache> logger)
             }
             else if (entry.Replaces is { } old)
             {
-                Delete(old.Path);
+                // A player partway through the lossy copy may still seek in it. A restart keeps only the FLAC.
+                _ = Task.Delay(TimeSpan.FromMinutes(15)).ContinueWith(_ => Delete(old.Path), TaskScheduler.Default);
                 logger.LogInformation("StreamFin music cache: {Id} is now kept as FLAC", id);
             }
             lock (Gate)

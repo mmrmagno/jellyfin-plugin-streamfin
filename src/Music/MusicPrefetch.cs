@@ -8,7 +8,7 @@ namespace StreamFin;
 // is healthy, otherwise from YouTube, which takes 15-20 s that nobody then waits for. "After it" is the next song in
 // the play queue a Subsonic app saved, or else the next on the album. Only one song ahead, one at a time, and only
 // while the catalog has budget to spare: Monochrome refuses addresses that fetch many whole songs in a row.
-public sealed class MusicPrefetch(MusicAudio audio, MusicCatalog catalog, MusicCache songs, MusicLibraryStore store, MonochromeHealth health, ILogger<MusicPrefetch> logger)
+public sealed class MusicPrefetch(MusicAudio audio, MusicCatalog catalog, MusicCache songs, MusicLibraryStore store, MonochromeHealth health, Arcod arcod, ILogger<MusicPrefetch> logger)
 {
     private static readonly SemaphoreSlim Running = new(1, 1);
     private static readonly MemoryCache Done = new(new MemoryCacheOptions { SizeLimit = 5000 });
@@ -23,7 +23,7 @@ public sealed class MusicPrefetch(MusicAudio audio, MusicCatalog catalog, MusicC
     // once, so it needs no head start.
     public void Opened(Guid user, MusicRelease release)
     {
-        if (!YtDlp.Wanted || MusicAudio.MonochromeOn && health.Usable && !MusicAudio.YouTubeFirst) return;
+        if (!YtDlp.Wanted || MusicAudio.MonochromeOn && health.AudioUsable && !MusicAudio.YouTubeFirst) return;
         if (release.Tracks.OrderBy(t => t.Disc ?? 1).ThenBy(t => t.Number ?? int.MaxValue).FirstOrDefault() is not { } first) return;
         Prepare(user.ToString("N") + "album" + release.Id, "for the album just opened", _ => Task.FromResult<MusicTrack?>(first));
     }
@@ -41,6 +41,8 @@ public sealed class MusicPrefetch(MusicAudio audio, MusicCatalog catalog, MusicC
                 if (await pick(limit.Token) is not { } next) return;
                 var recording = MusicCatalog.PreferExplicit && catalog.Spare ? await catalog.ExplicitAsync(next, limit.Token, TimeSpan.FromSeconds(4)) : next;
                 if (songs.Kept(recording.Id) is not null || MusicCache.Fetching(recording.Id)) return;
+                // ARCOD is only asked for songs being played.
+                if (MusicAudio.ArcodAhead && arcod.Usable && !Arcod.Missing(recording.Id)) return;
                 logger.LogInformation("StreamFin music: getting {Track} ready {Why}", recording.Id, why);
                 var ticket = await audio.ResolveAsync(recording, limit.Token);
                 if (ticket.Source == "monochrome") songs.Warm(ticket);
