@@ -106,6 +106,12 @@ public sealed partial class SubsonicController(SubsonicAuth auth, MusicCatalog c
             HttpContext.Abort();
         }
         catch (BadHttpRequestException) when (!Response.HasStarted) { await SendAsync(SubsonicResponse.Error(0, "The request could not be read.")); }
+        // Removed from the catalog: "not found" lets the app drop it instead of retrying.
+        catch (NotInCatalogException ex) when (!Response.HasStarted)
+        {
+            Response.Clear();
+            await SendAsync(SubsonicResponse.Error(70, ex.Message));
+        }
         catch (Exception ex) when (ex is ProviderException or HttpRequestException or JsonException or RegexMatchTimeoutException or UriFormatException
             or IOException or OperationCanceledException)
         {

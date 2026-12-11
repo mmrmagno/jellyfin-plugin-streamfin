@@ -13,6 +13,7 @@
       #streamfinConfig .streamfinTabs button[aria-selected="true"] { background: #00a4dc; border-color: #00a4dc; color: #fff; }
       #streamfinConfig .streamfinCard { background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.2); border-radius: 10px; padding: 0.4em 1.2em 1em; margin-bottom: 1.2em; }
       #streamfinConfig .streamfinCard > h3 { margin: 0.7em 0 0.6em; }
+      #streamfinConfig .streamfinWarning { border-left: 4px solid #e0a030; background: rgba(224,160,48,0.12); padding: 0.6em 0.9em; border-radius: 4px; }
       #streamfinConfig .streamfinOff { opacity: 0.45; }
       #streamfinConfig .streamfinUsers { display: grid; grid-template-columns: repeat(auto-fill, minmax(12em, 1fr)); gap: 0.2em 1em; }
       #streamfinConfig .streamfinButtons { display: flex; flex-wrap: wrap; gap: 0.5em; margin: 0.5em 0; }
@@ -118,13 +119,14 @@
         <div data-needs="musicEnabled">
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicExplicit"><span>Prefer explicit versions</span></label>
       <div class="fieldDescription checkboxFieldDescription">When a song or album also exists as a clean edit, hide the edit and play the original.</div>
-      <div class="inputContainer"><label class="inputLabel" for="musicApi">Music catalog address</label><input is="emby-input" type="url" id="musicApi" autocomplete="off" spellcheck="false" placeholder="https://tracks.monochrome.st">
-        <div class="fieldDescription">Leave empty for the default. Lossless FLAC, CD quality or better. Only a plain https address is accepted.</div></div>
+      <div class="inputContainer"><label class="inputLabel" for="musicApi">Music catalog address</label><input is="emby-input" type="url" id="musicApi" autocomplete="off" spellcheck="false" placeholder="https://apiv2.monochrome.st/default/">
+        <div class="fieldDescription">Leave empty for the default. Lossless FLAC, CD quality or better. Only an https address is accepted.</div></div>
         </div>
       </section>
       <section class="streamfinCard" data-tab="music" data-needs="musicEnabled">
         <h3>Play songs from</h3>
       <div class="fieldDescription">The first source that has the song plays it; the arrows set the order. Songs played before always come from this server's disk first. The state of each source updates every 10 seconds; switches and order take effect when you press Save.</div>
+      <p id="musicWarning" class="streamfinWarning" role="alert" hidden></p>
       <ol id="playOrder" class="streamfinOrder">
         <li data-source="monochrome">
           <div class="streamfinRow"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicMonochrome"><span>Monochrome: FLAC, lossless</span></label><button is="paper-icon-button-light" type="button" class="streamfinUp" title="Move up"><span class="material-icons keyboard_arrow_up" aria-hidden="true"></span></button><button is="paper-icon-button-light" type="button" class="streamfinDown" title="Move down"><span class="material-icons keyboard_arrow_down" aria-hidden="true"></span></button></div>
@@ -133,9 +135,16 @@
           <button is="emby-button" type="button" class="raised streamfinTest" data-kind="music" data-source="monochrome"><span>Test now</span></button>
           <p class="streamfinTestResult" role="status"></p>
         </li>
+        <li data-source="arcod">
+          <div class="streamfinRow"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicArcod"><span>ARCOD: FLAC from Qobuz, lossless</span></label><button is="paper-icon-button-light" type="button" class="streamfinUp" title="Move up"><span class="material-icons keyboard_arrow_up" aria-hidden="true"></span></button><button is="paper-icon-button-light" type="button" class="streamfinDown" title="Move down"><span class="material-icons keyboard_arrow_down" aria-hidden="true"></span></button></div>
+          <div class="fieldDescription">CD quality FLAC from arcod.xyz, a free site that plays Qobuz without an account. Songs are matched by their ISRC, so it is the same recording, and they start in a second or two. It is a third-party site that may stop working or ask for an account at any time: StreamFin only asks it for songs someone plays, and songs it does not have play from the next source.</div>
+          <p id="healthArcod" role="status"></p>
+          <button is="emby-button" type="button" class="raised streamfinTest" data-kind="music" data-source="arcod"><span>Test now</span></button>
+          <p class="streamfinTestResult" role="status"></p>
+        </li>
         <li data-source="youtube">
           <div class="streamfinRow"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicYouTube"><span>YouTube: AAC, about 128 kbps</span></label><button is="paper-icon-button-light" type="button" class="streamfinUp" title="Move up"><span class="material-icons keyboard_arrow_up" aria-hidden="true"></span></button><button is="paper-icon-button-light" type="button" class="streamfinDown" title="Move down"><span class="material-icons keyboard_arrow_down" aria-hidden="true"></span></button></div>
-          <div class="fieldDescription">YouTube's official audio, fetched whole into the song cache (a new song takes 15 to 20 seconds). Ranked first, Monochrome is only asked when YouTube does not have the song. This needs yt-dlp and deno on the server: StreamFin downloads both from their official GitHub releases into its data folder, checks each against its published SHA-256, and updates them daily (Scheduled Tasks, "Update YouTube tools").</div>
+          <div class="fieldDescription">YouTube's official audio, fetched whole into the song cache (a new song takes about 10 seconds; the next one is fetched while one plays). Ranked above the others, they are only asked when YouTube does not have the song. This needs yt-dlp and deno on the server: StreamFin downloads both from their official GitHub releases into its data folder, checks each against its published SHA-256, and updates them daily (Scheduled Tasks, "Update YouTube tools").</div>
           <p id="healthYouTube" role="status"></p>
           <button is="emby-button" type="button" class="raised streamfinTest" data-kind="music" data-source="youtube"><span>Test now</span></button>
           <p class="streamfinTestResult" role="status"></p>
@@ -152,7 +161,7 @@
         </li>
         <li data-source="deezer">
           <div class="streamfinRow"><label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicDeezer"><span>Deezer: descriptions only, no account</span></label><button is="paper-icon-button-light" type="button" class="streamfinUp" title="Move up"><span class="material-icons keyboard_arrow_up" aria-hidden="true"></span></button><button is="paper-icon-button-light" type="button" class="streamfinDown" title="Move down"><span class="material-icons keyboard_arrow_down" aria-hidden="true"></span></button></div>
-          <div class="fieldDescription">Its songs play from Monochrome's copy of the same recording, or from YouTube.</div>
+          <div class="fieldDescription">Its songs play from Monochrome's copy of the same recording, or from ARCOD or YouTube.</div>
           <p id="healthDeezer" role="status"></p>
         </li>
       </ol>
@@ -160,9 +169,9 @@
       <section class="streamfinCard" data-tab="music" data-needs="musicEnabled">
         <h3>Song cache</h3>
       <div class="inputContainer"><label class="inputLabel" for="musicCache">Song cache (MB)</label><input is="emby-input" type="number" id="musicCache" min="0" max="1000000" required>
-        <div class="fieldDescription">Songs you play are kept on this server, so skipping within a song and playing it again are instant. The least recently played make room when it is full. Starred songs, songs in playlists and songs played more than once are kept ready as FLAC whenever Monochrome answers (up to half the cache), so they play even while it is down. 0 turns it off.</div></div>
+        <div class="fieldDescription">Songs you play are kept on this server, so skipping within a song and playing it again are instant. The least recently played make room when it is full. Starred songs, songs in playlists and songs played more than once are kept ready as FLAC whenever Monochrome answers (up to half the cache), so they play even while it is down. A song kept from YouTube is replaced by ARCOD's FLAC the next time it plays. 0 turns it off.</div></div>
       <label class="checkboxContainer"><input is="emby-checkbox" type="checkbox" id="musicPrefetch"><span>Get the next song ready</span></label>
-      <div class="fieldDescription checkboxFieldDescription">While a song plays, the next one in the app's play queue (or on the album) is fetched into the song cache, so it starts at once. When songs come from YouTube (Monochrome is down, or YouTube is first), opening an album also fetches its first song. Needs the song cache.</div>
+      <div class="fieldDescription checkboxFieldDescription">While a song plays, the next one in the app's play queue (or on the album) is fetched into the song cache, so it starts at once. When songs come from YouTube (Monochrome is down, or YouTube is first), opening an album also fetches its first song. With ARCOD on, only songs it does not have are fetched ahead, as ARCOD's start in a second or two. Needs the song cache.</div>
       </section>
       <section class="streamfinCard" data-tab="music" data-needs="musicYouTube">
         <h3>YouTube tools</h3>
@@ -353,10 +362,13 @@
             page.querySelector('#musicCache').value = config.MusicCacheMb ?? 4096;
             page.querySelector('#musicPrefetch').checked = config.MusicPrefetch !== false;
             page.querySelector('#musicYouTube').checked = config.MusicYouTube === true;
-            applyOrder(page.querySelector('#playOrder'), config.MusicPlayOrder);
+            const playOrder = (config.MusicPlayOrder || ['monochrome', 'youtube']).slice();
+            if (!playOrder.includes('arcod')) playOrder.splice(playOrder.includes('youtube') ? playOrder.indexOf('youtube') : playOrder.length, 0, 'arcod');
+            applyOrder(page.querySelector('#playOrder'), playOrder);
             applyOrder(page.querySelector('#searchOrder'), config.MusicSearchOrder);
             page.querySelector('#musicDeezer').checked = config.MusicDeezer !== false;
             page.querySelector('#musicMonochrome').checked = config.MusicMonochrome !== false;
+            page.querySelector('#musicArcod').checked = config.MusicArcod === true;
             page.querySelector('#ytDlpPath').value = config.YtDlpPath || '';
             page.querySelector('#denoPath').value = config.DenoPath || '';
             page.querySelector('#youTubeProxy').value = config.YouTubeProxy || '';
@@ -456,6 +468,7 @@
             config.MusicSearchOrder = Array.from(page.querySelector('#searchOrder').children, item => item.dataset.source);
             config.MusicDeezer = page.querySelector('#musicDeezer').checked;
             config.MusicMonochrome = page.querySelector('#musicMonochrome').checked;
+            config.MusicArcod = page.querySelector('#musicArcod').checked;
             config.YtDlpPath = page.querySelector('#ytDlpPath').value.trim();
             config.DenoPath = page.querySelector('#denoPath').value.trim();
             config.YouTubeProxy = page.querySelector('#youTubeProxy').value.trim();
@@ -554,18 +567,33 @@
 
         async function renderHealth() {
           renderVideoHealth();
-          const lines = {Monochrome: page.querySelector('#healthMonochrome'), Deezer: page.querySelector('#healthDeezer'), YouTube: page.querySelector('#healthYouTube')};
+          const lines = {Monochrome: page.querySelector('#healthMonochrome'), Deezer: page.querySelector('#healthDeezer'), YouTube: page.querySelector('#healthYouTube'), Arcod: page.querySelector('#healthArcod')};
           try {
             const result = await ApiClient.ajax({type: 'GET', url: ApiClient.getUrl('StreamFin/MusicHealth'), dataType: 'json'});
-            lines.Monochrome.textContent = 'Monochrome: ' + (page.querySelector('#musicMonochrome').checked ? describe(result.Monochrome) : 'off');
+            lines.Monochrome.textContent = 'Monochrome: ' + (page.querySelector('#musicMonochrome').checked ? describe(result.Monochrome) : 'off')
+              + (result.MonochromeAudio ? '. ' + result.MonochromeAudio : '');
             page.querySelector('#healthMonochromeSearch').textContent = 'State: ' + describe(result.Monochrome);
             lines.Deezer.textContent = 'Deezer: ' + (page.querySelector('#musicDeezer').checked ? describe(result.Deezer) : 'off');
+            lines.Arcod.textContent = 'ARCOD: ' + (page.querySelector('#musicArcod').checked && result.Arcod ? describe(result.Arcod) : 'off');
             lines.YouTube.textContent = 'YouTube: ' + (!page.querySelector('#musicYouTube').checked ? 'off' : describe(result.YouTube)
               + '. ' + (result.YouTubeProxy ? 'Through the proxy' : 'No proxy') + (result.YtDlpVersion ? ', yt-dlp ' + result.YtDlpVersion : '')
               + (result.YouTubeProblem ? '. ' + result.YouTubeProblem : ''));
+            const warning = page.querySelector('#musicWarning');
+            const monochromeOut = result.MonochromeAudio || !page.querySelector('#musicMonochrome').checked;
+            const youTubeOff = !page.querySelector('#musicYouTube').checked;
+            const arcodOn = page.querySelector('#musicArcod').checked;
+            const youTubeBroken = result.YouTubeProblem || result.YouTube && result.YouTube.State !== 'Healthy';
+            warning.textContent = !monochromeOut ? ''
+              : youTubeOff && !arcodOn ? 'New songs cannot play: Monochrome no longer sends songs to servers, and ARCOD and YouTube are off. Turn on one of them below and save. Songs already kept on this server still play.'
+              : youTubeOff ? 'Songs ARCOD does not have cannot play while YouTube is off. Turn on YouTube below and save to play them too.'
+              : youTubeBroken && arcodOn ? 'Songs ARCOD does not have may not play: YouTube is failing. Use Test now below to see why.'
+              : result.YouTubeProblem ? 'New songs cannot play until YouTube works on this server: ' + result.YouTubeProblem
+              : youTubeBroken ? 'New songs may not play: YouTube, the only source for new songs right now, is failing. Use Test now below to see why.'
+              : '';
+            warning.hidden = !warning.textContent;
           } catch {
             lines.Monochrome.textContent = 'Could not load the state of the music sources.';
-            lines.Deezer.textContent = ''; lines.YouTube.textContent = '';
+            lines.Deezer.textContent = ''; lines.YouTube.textContent = ''; lines.Arcod.textContent = '';
           }
         }
         function arrows(list) {

@@ -19,6 +19,9 @@ public static class MusicGain
     public static ReplayGain? For(string trackId) => Known.TryGetValue<ReplayGain>(trackId, out var gain) ? gain : null;
     public static FlacFormat? FormatFor(string trackId) => Formats.TryGetValue<FlacFormat>(trackId, out var format) ? format : null;
 
+    public static void Remember(string trackId, ReplayGain gain) =>
+        Known.Set(trackId, gain, new MemoryCacheEntryOptions { Size = 1, SlidingExpiration = TimeSpan.FromDays(30) });
+
     public static void Remember(ReadOnlySpan<byte> head, params string[] trackIds)
     {
         if (Format(head) is { } format)

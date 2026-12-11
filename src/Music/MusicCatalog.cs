@@ -14,11 +14,14 @@ public sealed record MusicRelease(string Id, string Title, IReadOnlyList<MusicAr
 public sealed record MusicArtistPage(string Id, string Name, string? Image, string Bio, IReadOnlyList<MusicTrack> TopTracks, IReadOnlyList<MusicRelease> Releases);
 public sealed record MusicResults(IReadOnlyList<MusicTrack> Tracks, IReadOnlyList<MusicRelease> Releases, IReadOnlyList<MusicArtistPage> Artists);
 
-// Lossless catalog: Monochrome's tracks API. Search and release JSON, and GET /track/<id> answers
-// with the FLAC itself (16/44.1, some masters 24 bit; byte ranges, immutable), so a stream needs no resolving step.
+// Lossless catalog: Monochrome's API. Search and release JSON, and GET track/<id> answers with the FLAC itself
+// (16/44.1, some masters 24 bit; byte ranges, immutable), so a stream needs no resolving step. Since December 2026
+// the audio asks for a browser check first (see MonochromeHealth.AudioLocked); the JSON and covers stay open.
 public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null, ILogger<MusicCatalog>? logger = null, MonochromeHealth? health = null) : IDisposable
 {
-    public const string DefaultApi = "https://tracks.monochrome.st/";
+    public const string DefaultApi = "https://apiv2.monochrome.st/default/";
+    // Used until December 2026; it now only redirects to DefaultApi.
+    public const string LegacyApi = "https://tracks.monochrome.st/";
     private readonly MemoryCache cache = new(new MemoryCacheOptions { SizeLimit = 8000 });
     // Songs the catalog has described in any answer (search hits, top tracks, album tracks), by id. A queue or a
     // scrobble of a song from a search then needs no lookup of its whole album.
@@ -36,17 +39,24 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
     private int Revision => Plugin.Instance?.Configuration.CacheRevision ?? 0;
     private TimeSpan Lifetime => TimeSpan.FromMinutes(Math.Clamp(Plugin.Instance?.Configuration.MetadataCacheMinutes ?? 60, 1, 1440));
 
-    // A self-hosted or mirror instance can replace the default. Only a bare https origin on 443 is
-    // accepted, because its host joins the fixed list of sites SafeHttp talks to by name.
+    // A self-hosted or mirror instance can replace the default. Only an https address on 443 is accepted, because
+    // its host joins the fixed list of sites SafeHttp talks to by name; a path of plain segments may follow it
+    // (Monochrome's own API sits under /default/).
     public static Uri? ParseApi(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return new Uri(DefaultApi);
         if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.UserInfo.Length > 0 || uri.Port != 443
-            || uri.HostNameType != UriHostNameType.Dns || !uri.IdnHost.Contains('.') || uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0) return null;
-        return new Uri("https://" + uri.IdnHost.ToLowerInvariant() + "/");
+            || uri.HostNameType != UriHostNameType.Dns || !uri.IdnHost.Contains('.') || uri.Query.Length > 0 || uri.Fragment.Length > 0
+            || !Regex.IsMatch(uri.AbsolutePath, @"\A/(?:[A-Za-z0-9_-][A-Za-z0-9._-]{0,39}/?){0,4}\z", RegexOptions.None, TimeSpan.FromSeconds(1))) return null;
+        var path = uri.AbsolutePath.EndsWith('/') ? uri.AbsolutePath : uri.AbsolutePath + "/";
+        var api = "https://" + uri.IdnHost.ToLowerInvariant() + path;
+        return new Uri(api == LegacyApi ? DefaultApi : api);
     }
     public static Uri? Api => ParseApi(Plugin.Instance?.Configuration.MusicApiUrl);
     public static string ApiHost => Api?.IdnHost ?? "";
+    // The default keeps its pre-move folder, so answers stored before still serve.
+    public static string StoreName => Api is not { } api ? "" : api.AbsoluteUri == DefaultApi ? new Uri(LegacyApi).IdnHost
+        : api.AbsolutePath == "/" ? api.IdnHost : api.IdnHost + "_" + api.AbsolutePath.Trim('/').Replace('/', '_');
     // A song, album or artist ID: the catalog's own (digits), or Deezer's with its prefix.
     public static bool IsId(string? id) => IsMonochrome(id) || Deezer.IsId(id);
     public static bool IsMonochrome(string? id) => id is not null && Regex.IsMatch(id, @"\A[0-9]{15,20}\z", RegexOptions.None, TimeSpan.FromSeconds(1));
@@ -55,7 +65,8 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
         "track/" + (IsMonochrome(trackId) ? trackId : throw new ProviderException("Invalid music identifier.")));
     // Whether a stream address is the catalog's FLAC for some song.
     public static bool IsStream(Uri uri) => Api is { } api && uri.Scheme == "https" && uri.IdnHost == api.IdnHost && uri.IsDefaultPort && uri.Query.Length == 0
-        && uri.AbsolutePath.StartsWith("/track/", StringComparison.Ordinal) && IsMonochrome(uri.AbsolutePath["/track/".Length..]);
+        && uri.UserInfo.Length == 0 && uri.AbsolutePath.StartsWith(api.AbsolutePath + "track/", StringComparison.Ordinal)
+        && IsMonochrome(uri.AbsolutePath[(api.AbsolutePath.Length + "track/".Length)..]);
     public static bool Fallback => Plugin.Instance?.Configuration.MusicDeezer != false;
     public static bool DeezerFirst => Plugin.Ordered(Plugin.Instance?.Configuration.MusicSearchOrder, "monochrome", "deezer")[0] == "deezer";
 
@@ -140,7 +151,7 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
     private static string Key(string kind, string id) => (Deezer.IsId(id) ? "dz/" : "") + kind + "/" + id;
     private bool HasSearch(string text) => Known("search/" + text.Trim().ToLowerInvariant());
     private bool Known(string key) => cache.TryGetValue($"{Revision}/{key}", out _) || cache.TryGetValue(Stale(key), out _);
-    private string Stale(string key) => $"stale/{Revision}/{ApiHost}/{key}";
+    private string Stale(string key) => $"stale/{Revision}/{Api?.AbsoluteUri}/{key}";
     // Not healthy: down, or not yet answering quickly for long enough. Lookups then use stored copies or fail at once.
     public bool Down => mono.Down;
     public SourceStatus DeezerStatus(DateTime now) => deezer.Breaker.Status(now);
@@ -431,7 +442,7 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
             origin.Window.Exhaust(DateTime.UtcNow, TimeSpan.FromSeconds(30));
             throw;
         }
-        catch (SourceStatusException ex) when (ex.Status is 404 or 410) { throw new ProviderException("The music catalog no longer has this."); }
+        catch (SourceStatusException ex) when (ex.Status is 404 or 410) { throw new NotInCatalogException(); }
         catch (Exception ex) when (CatalogBreaker.IsOutage(ex, CancellationToken.None))
         {
             origin.Breaker.Failure(DateTime.UtcNow, CatalogBreaker.Cause(ex));
@@ -448,12 +459,21 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
     private static string? Id(JsonElement e, params string[] keys) => keys.Select(key => Text(e, key)).FirstOrDefault(IsMonochrome);
     private static IEnumerable<JsonElement> Array(JsonElement e, string key) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var value)
         && value.ValueKind == JsonValueKind.Array ? value.EnumerateArray() : [];
-    // Artwork is fetched by Jellyfin and by Subsonic clients, so it must stay on the catalog host. The address
-    // is rebuilt from the checked parts: an empty "https://@host" passes as no user info but survives in AbsoluteUri.
-    private static string? Artwork(JsonElement e, string key) => Text(e, key) is { } text && Uri.TryCreate(text, UriKind.Absolute, out var uri)
-        && uri.Scheme == "https" && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.IdnHost == ApiHost && uri.Query.Length == 0
-        && Regex.IsMatch(uri.AbsolutePath, @"\A/proxy/[A-Za-z0-9/_.-]{1,200}\.(?:jpg|png|webp)\z", RegexOptions.None, TimeSpan.FromSeconds(1))
-        ? "https://" + ApiHost + uri.AbsolutePath : null;
+    private static string? Artwork(JsonElement e, string key) => Text(e, key) is { } text ? CurrentArtwork(text) : null;
+
+    // Artwork is fetched by Jellyfin and by Subsonic clients, so it must stay on the catalog's own proxy/ path. The
+    // address is rebuilt from the checked parts: an empty "https://@host" passes as no user info but survives in
+    // AbsoluteUri. Covers saved before the move to the default address are given the default's address.
+    public static string? CurrentArtwork(string text)
+    {
+        if (Api is not { } api || !Uri.TryCreate(text, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !uri.IsDefaultPort || uri.UserInfo.Length > 0
+            || uri.Query.Length > 0 || uri.Fragment.Length > 0) return null;
+        var from = uri.IdnHost == api.IdnHost ? api.AbsolutePath : api.AbsoluteUri == DefaultApi && uri.IdnHost == new Uri(LegacyApi).IdnHost ? "/" : null;
+        if (from is null || !uri.AbsolutePath.StartsWith(from, StringComparison.Ordinal)) return null;
+        var rest = uri.AbsolutePath[from.Length..];
+        return Regex.IsMatch(rest, @"\Aproxy/[A-Za-z0-9/_.-]{1,200}\.(?:jpg|png|webp)\z", RegexOptions.None, TimeSpan.FromSeconds(1)) && !rest.Contains("..", StringComparison.Ordinal)
+            ? new Uri(api, rest).AbsoluteUri : null;
+    }
 
     // Search hits carry artistIds/artistNames; releases and artist pages nest artist objects.
     private static IReadOnlyList<MusicArtistRef> Artists(JsonElement e)
@@ -470,7 +490,8 @@ public sealed class MusicCatalog(SafeHttp http, MusicMetadataStore? disk = null,
     public static MusicTrack? ParseTrack(JsonElement e, string? releaseId = null)
     {
         if (Id(e, "trackId", "id") is not { } id || Text(e, "title") is not { } title) return null;
-        if (e.TryGetProperty("playable", out var playable) && playable.ValueKind == JsonValueKind.False) return null;
+        // Listed when another source can play it.
+        if (e.TryGetProperty("playable", out var playable) && playable.ValueKind == JsonValueKind.False && !YtDlp.Wanted && !Arcod.On) return null;
         if ((IsMonochrome(releaseId) ? releaseId : Id(e, "releaseId")) is not { } release) return null;
         var isrc = Text(e, "isrc") is { } code && Regex.IsMatch(code, @"\A[A-Z0-9]{12}\z", RegexOptions.None, TimeSpan.FromSeconds(1)) ? code : null;
         return new MusicTrack(id, title, Artists(e), release, Artwork(e, "artwork"), Number(e, "duration"), isrc,

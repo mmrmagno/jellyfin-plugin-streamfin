@@ -14,9 +14,38 @@ public sealed class MonochromeHealth(ILogger<MonochromeHealth>? logger = null, b
 {
     public CatalogBreaker Breaker { get; } = new(probed: probed) { Name = "Monochrome", Logger = logger };
     public bool Usable => Breaker.Usable(DateTime.UtcNow);
+    public bool AudioUsable => Usable && !AudioLocked;
 
     // The last song that played from Monochrome: the prober asks its audio host for one byte of it.
     public Uri? LastTrack { get; set; }
+
+    // Since December 2026 songs need a Cloudflare Turnstile check that a server must not try to pass. Only songs are
+    // locked, an hour at a time, then asked again in case the check is lifted.
+    public static readonly TimeSpan LockTime = TimeSpan.FromHours(1);
+    public const string LockedReason = "Monochrome now asks for a browser check before it plays a song, which StreamFin cannot pass.";
+    private long lockedUntil;
+    private long confirmedAt;
+    public bool AudioLocked => DateTime.UtcNow.Ticks < Interlocked.Read(ref lockedUntil);
+    public DateTime? LockedUntil => AudioLocked ? new DateTime(Interlocked.Read(ref lockedUntil), DateTimeKind.Utc) : null;
+    public bool AudioConfirmed => DateTime.UtcNow.Ticks - Interlocked.Read(ref confirmedAt) < TimeSpan.FromMinutes(10).Ticks;
+
+    public static bool Asks(HttpStatusCode status) => status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+
+    public void Answered(HttpStatusCode status)
+    {
+        if (Asks(status))
+        {
+            Interlocked.Exchange(ref confirmedAt, 0);
+            if (Interlocked.Exchange(ref lockedUntil, DateTime.UtcNow.Add(LockTime).Ticks) < DateTime.UtcNow.Ticks)
+                logger?.LogWarning("StreamFin music: Monochrome answered HTTP {Status} for a song. {Reason} Songs play from ARCOD or YouTube instead, if they are on; looking again in {Minutes} min",
+                    (int)status, LockedReason, (int)LockTime.TotalMinutes);
+        }
+        else if (status is HttpStatusCode.OK or HttpStatusCode.PartialContent)
+        {
+            Interlocked.Exchange(ref confirmedAt, DateTime.UtcNow.Ticks);
+            if (Interlocked.Exchange(ref lockedUntil, 0) > DateTime.UtcNow.Ticks) logger?.LogInformation("StreamFin music: Monochrome plays songs again");
+        }
+    }
 }
 
 // Checks Monochrome in the background: once at startup, then while it is down or recovering, at the pauses its health
@@ -69,6 +98,7 @@ public sealed class MonochromeProbe(MonochromeHealth health, MusicCatalog catalo
             var problem = await CheckAsync(catalog.ProbeAsync, track is null ? null : async token =>
             {
                 using var response = await http.MediaAsync(track, AudioSlow + TimeSpan.FromSeconds(1), token, "bytes=0-0");
+                health.Answered(response.StatusCode);
                 return response.StatusCode;
             }, ct);
             if (problem == "gone") (health.LastTrack, problem) = (null, null);
@@ -109,33 +139,37 @@ public sealed record HealthLine(string State, DateTime Since, DateTime? NextChec
     public static HealthLine From(SourceStatus status) => new(status.State.ToString(), status.Since, status.NextCheck, status.LastError);
 }
 
-public sealed record MusicHealthResponse(HealthLine Monochrome, HealthLine Deezer, HealthLine YouTube, string? YouTubeProblem, bool YouTubeProxy, string? YtDlpVersion);
+public sealed record MusicHealthResponse(HealthLine Monochrome, HealthLine Deezer, HealthLine YouTube, string? YouTubeProblem, bool YouTubeProxy, string? YtDlpVersion,
+    string? MonochromeAudio = null, HealthLine? Arcod = null);
 
 public sealed record SourceTest(bool Ran, string? Problem, double Seconds);
 
 [ApiController]
 [Authorize(Policy = Policies.RequiresElevation)]
 [Route("StreamFin/MusicHealth")]
-public sealed class MusicHealthController(MonochromeHealth health, MonochromeProbe probe, MusicCatalog catalog, MusicAudio audio) : ControllerBase
+public sealed class MusicHealthController(MonochromeHealth health, MonochromeProbe probe, MusicCatalog catalog, MusicAudio audio, Arcod arcod) : ControllerBase
 {
     [HttpGet]
     public ActionResult<MusicHealthResponse> Get()
     {
         var now = DateTime.UtcNow;
         return Ok(new MusicHealthResponse(HealthLine.From(health.Breaker.Status(now)), HealthLine.From(catalog.DeezerStatus(now)),
-            HealthLine.From(audio.YouTubeStatus(now)), YtDlp.Problem, YtDlp.ProxySetting is not null, YtDlp.Version));
+            HealthLine.From(audio.YouTubeStatus(now)), YtDlp.Problem, YtDlp.ProxySetting is not null, YtDlp.Version,
+            health.AudioLocked ? MonochromeHealth.LockedReason + " Search and albums still use it; songs play from ARCOD, YouTube or this server's song cache." : null,
+            HealthLine.From(arcod.Status(now))));
     }
 
     // Each source can be tested once every 10 s after the last test ended, whoever asks; one running counts as now.
     [HttpPost("Probe")]
     public async Task<ActionResult<SourceTest>> Probe([FromQuery] string source, CancellationToken ct)
     {
-        if (source is not ("monochrome" or "youtube")) return BadRequest();
+        if (source is not ("monochrome" or "youtube" or "arcod")) return BadRequest();
         if (!TestLimit.TryStart(source)) return StatusCode(429);
         try
         {
             var clock = Stopwatch.StartNew();
             if (source == "youtube") return Ok(new SourceTest(true, await audio.TestYouTubeAsync(ct), clock.Elapsed.TotalSeconds));
+            if (source == "arcod") return Ok(new SourceTest(true, await arcod.TestAsync(ct), clock.Elapsed.TotalSeconds));
             return await probe.CheckNowAsync(ct) is var (problem, took)
                 ? Ok(new SourceTest(true, problem, took.TotalSeconds))
                 : Ok(new SourceTest(false, "A check is already running, or the catalog is busy. Try again in a moment.", 0));

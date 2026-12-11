@@ -42,6 +42,11 @@ It works on TV apps too. It started as AniFin (anime only) and grew into StreamF
 
 **Music**
 - Lossless FLAC from Monochrome's catalog: CD quality, and 24 bit on some albums. Never transcoded.
+  Since December 2026 Monochrome asks for a browser check before it plays a song, which a server cannot pass,
+  so new songs play from ARCOD or YouTube (turn them on under Music) and songs already in the song cache stay FLAC.
+- [ARCOD](https://arcod.xyz) can play Qobuz's FLAC in CD quality without an account, matched by ISRC.
+  It is a free third-party site that may stop working at any time, so it is off by default and only asked
+  for songs someone plays. Songs it does not have play from the next source.
 - Popular songs, albums and artists from Deezer's charts. Artist, album and song search.
 - Albums open with numbered tracks. Artists show their top tracks, albums and singles.
 - Starred, Recently played and Playlists folders. Lyrics from [LRCLIB](https://lrclib.net), synced where they exist.
@@ -79,8 +84,9 @@ It works on TV apps too. It started as AniFin (anime only) and grew into StreamF
 | VidRift | Movies and TV, up to 4K | TMDB ID | Separate English tracks |
 | Rive | Movies and TV, English audio, up to 720p | TMDB ID | Separate English tracks |
 | Punkflix | Mostly movies | TMDB ID | Separate English tracks |
-| Monochrome | Music (FLAC) | Its own IDs, with ISRCs | Not applicable |
+| Monochrome | Music catalog; FLAC while it plays songs without a browser check | Its own IDs, with ISRCs | Not applicable |
 | Deezer | Music catalog, when Monochrome cannot answer | Its own IDs, with ISRCs | Not applicable |
+| ARCOD | Music as Qobuz FLAC, off by default | ISRC | Not applicable |
 | YouTube | Music, off by default | Artist and title, same length within 3 s | Not applicable |
 
 The settings show each source's state, and the anime, movie and music sources have a **Test now**
@@ -165,7 +171,7 @@ at startup and every six hours.
   Sources only turn an episode into a video address.
 - Jellyfin never sees the site's address. It gets a local address with a one-off ticket,
   and the plugin fetches the video itself.
-- Music is served as the catalog's FLAC, byte for byte, with seeking.
+- Music is served as the source's FLAC, byte for byte, with seeking.
 - Pages you opened before show at once. Once they are old, a fresh copy loads in the background.
 - Nothing from the sites is run. The one exception is yt-dlp, which runs YouTube's player code
   with deno when the YouTube fallback is on. Both are downloaded from their official releases and

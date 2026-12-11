@@ -268,8 +268,8 @@ static class Targets
         Clean(track.Title, "music title");
         Expect(MusicCatalog.IsMonochrome(track.Id) && MusicCatalog.IsMonochrome(track.ReleaseId), "music track IDs are numeric");
         Expect(track.Artists.All(a => MusicCatalog.IsMonochrome(a.Id) && !a.Name.Contains('<') && !a.Name.Contains('>')), "music artists are clean");
-        Expect(track.Artwork is null || track.Artwork.StartsWith("https://tracks.monochrome.st/proxy/", StringComparison.Ordinal), "music artwork stays on the catalog host");
-        Expect(MusicCatalog.StreamUri(track.Id).IdnHost == "tracks.monochrome.st", "music stream stays on the catalog host");
+        Expect(track.Artwork is null || track.Artwork.StartsWith(MusicCatalog.DefaultApi + "proxy/", StringComparison.Ordinal), "music artwork stays on the catalog host");
+        Expect(MusicCatalog.StreamUri(track.Id).AbsoluteUri.StartsWith(MusicCatalog.DefaultApi + "track/", StringComparison.Ordinal), "music stream stays on the catalog host");
     }
 
     private static void Release(MusicRelease release)

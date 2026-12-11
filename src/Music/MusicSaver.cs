@@ -73,7 +73,7 @@ public static class MusicPaths
 // Starred albums kept as FLAC files in a normal Jellyfin music library, so they play offline and in any music app.
 // One album at a time, one song every 20 seconds: the catalog limits each address, and this is not urgent.
 public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibraryStore store, MusicCache songs, ILibraryManager library,
-    IUserDataManager userData, IUserManager users, ILogger<MusicSaver> logger) : BackgroundService
+    IUserDataManager userData, IUserManager users, ILogger<MusicSaver> logger, MonochromeHealth? health = null, Arcod? arcod = null) : BackgroundService
 {
     public const string Queued = "queued", Saving = "saving", Saved = "saved", Failed = "failed";
     private static readonly TimeSpan Pace = TimeSpan.FromSeconds(20);
@@ -250,8 +250,7 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
             {
                 // Each album shows up as soon as it is saved; a scan already running means another one after it.
                 if (scan) scan = !Scan();
-                // Albums are saved from Monochrome's audio; with it switched off they wait in the queue.
-                if (!MusicAudio.MonochromeOn)
+                if (!MonochromeUsable && !ArcodUsable)
                 {
                     await wake.WaitAsync(TimeSpan.FromMinutes(5), stop);
                     continue;
@@ -390,14 +389,24 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
         finally { Discard(part); }
     }
 
+    private bool MonochromeUsable => MusicAudio.MonochromeOn && health?.AudioLocked != true;
+    private bool ArcodUsable => Arcod.On && arcod is not null;
+
     private async Task SongAsync(MusicTrack track, string path, IReadOnlyList<(string Key, string Value)> tags, CancellationToken ct)
     {
-        // Deezer has no audio: a song found there is saved from the catalog's copy of the same recording.
-        var upstream = MusicCatalog.StreamUri(await catalog.TwinAsync(track, ct) ?? throw new ProviderException("The music catalog has no lossless copy of " + track.Title + "."));
         var part = MusicPaths.Temporary(path);
         try
         {
-            await FetchAsync(track.Id, upstream, part, ct);
+            if (!await CachedAsync(track.Id, part, ct))
+            {
+                var upstream = await UpstreamAsync(track, ct);
+                try { await FetchAsync(upstream, part, ct); }
+                // Monochrome locked its audio partway through the album.
+                catch (ProviderException) when (MusicCatalog.IsStream(upstream) && !MonochromeUsable && ArcodUsable)
+                {
+                    await FetchAsync(await UpstreamAsync(track, ct), part, ct);
+                }
+            }
             await RetagAsync(part, tags, ct);
             // Never replace a file that is already there, whoever put it there.
             if (!File.Exists(path)) File.Move(part, path, overwrite: false);
@@ -405,15 +414,25 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
         finally { Discard(part); }
     }
 
-    private async Task FetchAsync(string trackId, Uri upstream, string part, CancellationToken ct)
+    // Deezer has no audio: a song found there is saved from Monochrome's or ARCOD's copy of the same recording.
+    private async Task<Uri> UpstreamAsync(MusicTrack track, CancellationToken ct)
     {
-        await using (var cached = songs.OpenComplete(trackId, "flac"))
-            if (cached is not null)
-            {
-                await using var file = NewFile(part);
-                await cached.CopyToAsync(file, ct);
-                return;
-            }
+        if (MonochromeUsable && await catalog.TwinAsync(track, ct) is { } twin) return MusicCatalog.StreamUri(twin);
+        if (ArcodUsable && await arcod!.FindAsync(track, ct) is { } ticket) return ticket.Upstream;
+        throw new ProviderException("No source has a lossless copy of " + track.Title + ".");
+    }
+
+    private async Task<bool> CachedAsync(string trackId, string part, CancellationToken ct)
+    {
+        await using var cached = songs.OpenComplete(trackId, "flac");
+        if (cached is null) return false;
+        await using var file = NewFile(part);
+        await cached.CopyToAsync(file, ct);
+        return true;
+    }
+
+    private async Task FetchAsync(Uri upstream, string part, CancellationToken ct)
+    {
         // The catalog often drops a long download partway; each attempt carries on from the byte it reached, and
         // only attempts that get nowhere count against the limit.
         long size = 0;
@@ -435,6 +454,11 @@ public sealed class MusicSaver(SafeHttp http, MusicCatalog catalog, MusicLibrary
                     logger.LogInformation("StreamFin music library: the catalog is busy, waiting {Minutes} minutes", Busy.TotalMinutes);
                     await Task.Delay(Busy, ct);
                     continue;
+                }
+                if (MusicCatalog.IsStream(upstream))
+                {
+                    health?.Answered(response.StatusCode);
+                    if (MonochromeHealth.Asks(response.StatusCode)) throw new ProviderException(MonochromeHealth.LockedReason);
                 }
                 if ((int)response.StatusCode >= 500) throw new HttpRequestException("The catalog answered " + (int)response.StatusCode);
                 if (from == 0)

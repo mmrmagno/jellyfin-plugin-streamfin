@@ -54,6 +54,7 @@ public sealed class MusicChannel(MusicCatalog catalog, MusicAudio sources, Music
         var array = items.ToArray();
         return new() { Items = array, TotalRecordCount = array.Length };
     }
+    private static string? Cover(string? address) => address is null ? null : MusicCatalog.CurrentArtwork(address) ?? address;
     private static string Kind(string type) => type switch { "SINGLE" => "Single", "EP" => "EP", "COMPILATION" => "Compilation", _ => "Album" };
 
     // Jellyfin keeps one item per ID and moves it to whichever folder listed it last, so an artist in the charts
@@ -73,7 +74,7 @@ public sealed class MusicChannel(MusicCatalog catalog, MusicAudio sources, Music
     public static ChannelItemInfo Album(MusicRelease release, string scope) => new()
     {
         Id = $"album/{scope}/{release.Id}", Name = release.Title, Type = ChannelItemType.Folder, FolderType = ChannelFolderType.MusicAlbum,
-        ImageUrl = release.Artwork, ProductionYear = release.Date?.Year, PremiereDate = release.Date,
+        ImageUrl = Cover(release.Artwork), ProductionYear = release.Date?.Year, PremiereDate = release.Date,
         Overview = string.Join(" · ", new[] { Kind(release.Type), release.Label }.OfType<string>()),
         Artists = release.Artists.Select(a => a.Name).ToList(), AlbumArtists = release.Artists.Select(a => a.Name).ToList(),
         Tags = ["StreamFin"], ProviderIds = new Dictionary<string, string> { ["Custom"] = $"streamfin-album-{release.Id}" }
@@ -82,7 +83,7 @@ public sealed class MusicChannel(MusicCatalog catalog, MusicAudio sources, Music
     public static ChannelItemInfo Track(MusicTrack track, string scope, IReadOnlyList<MusicArtistRef>? albumArtists = null) => new()
     {
         Id = $"track/{scope}/{track.ReleaseId}/{track.Id}", Name = track.Title, Type = ChannelItemType.Media,
-        MediaType = ChannelMediaType.Audio, ContentType = ChannelMediaContentType.Song, ImageUrl = track.Artwork,
+        MediaType = ChannelMediaType.Audio, ContentType = ChannelMediaContentType.Song, ImageUrl = Cover(track.Artwork),
         RunTimeTicks = track.DurationMs is > 0 ? TimeSpan.FromMilliseconds(track.DurationMs.Value).Ticks : null,
         IndexNumber = track.Number, ParentIndexNumber = track.Disc,
         Artists = track.Artists.Select(a => a.Name).ToList(), AlbumArtists = (albumArtists ?? track.Artists).Select(a => a.Name).ToList(),
@@ -359,7 +360,8 @@ public sealed class MusicChannel(MusicCatalog catalog, MusicAudio sources, Music
         var recording = MusicCatalog.PreferExplicit ? await catalog.ExplicitAsync(track, ct, TimeSpan.FromSeconds(4)) : track;
         var ticket = await sources.ResolveAsync(recording, ct);
         prefetch.After(user, track);
-        var name = ticket.Lossless ? "FLAC" : $"AAC {ticket.Kbps ?? 128} · YouTube";
+        var via = ticket.Source == "arcod" ? " · ARCOD" : "";
+        var name = ticket.Lossless ? "FLAC" + via : $"AAC {ticket.Kbps ?? 128} · YouTube";
         // A refresh after an expired link asks the same source again: the player is partway through its file.
         static ResolvedVideo Video(AudioTicket t) => new(t.Upstream, t.Lossless ? "FLAC" : "AAC", new Dictionary<string, string>(), false, Ticket: t);
         var source = await relay.MediaSourceAsync(user, Video(ticket), name,
@@ -367,7 +369,7 @@ public sealed class MusicChannel(MusicCatalog catalog, MusicAudio sources, Music
         source.RunTimeTicks ??= recording.DurationMs is > 0 ? TimeSpan.FromMilliseconds(recording.DurationMs.Value).Ticks : null;
         // Most of the catalog is 16/44.1, but some masters are 24 bit up to 96 kHz; the probe knows which.
         if (ticket.Lossless && source.MediaStreams?.FirstOrDefault(s => s.Type == MediaStreamType.Audio) is { BitDepth: > 0, SampleRate: > 0 } stream)
-            source.Name = $"FLAC · {stream.BitDepth} bit / {stream.SampleRate / 1000.0:0.#} kHz";
+            source.Name = $"FLAC · {stream.BitDepth} bit / {stream.SampleRate / 1000.0:0.#} kHz{via}";
         if (track.Title.Length > 0)
             try { await store.RecordPlayAsync(user, track, album, ct); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { logger.LogWarning("StreamFin could not save music history ({ErrorType})", ex.GetType().Name); }

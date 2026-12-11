@@ -313,9 +313,15 @@ var musicSearch = MusicCatalog.ParseSearch("""
 """);
 Check(musicSearch.Tracks.Count == 2 && musicSearch.Tracks[0].Title == "One bMore/b Time" && musicSearch.Tracks[0].Artists.Single().Name == "Daft Punk"
     && musicSearch.Tracks[0].DurationMs == 320357 && musicSearch.Tracks[0].Isrc == "GBDUW0000053", "music search keeps playable tracks with flat artist lists");
-Check(musicSearch.Tracks[0].Artwork!.StartsWith("https://tracks.monochrome.st/proxy/", StringComparison.Ordinal) && musicSearch.Tracks[1].Artwork is null, "music artwork stays on the catalog host");
-Check(MusicCatalog.ParseRelease("""{"releaseId":"155102851176075264","title":"x","artwork":"https://@tracks.monochrome.st/proxy/mi/1.jpg"}""").Artwork == "https://tracks.monochrome.st/proxy/mi/1.jpg",
+Check(musicSearch.Tracks[0].Artwork == "https://apiv2.monochrome.st/default/proxy/mi/155102851176075264-1A01.jpg" && musicSearch.Tracks[1].Artwork is null,
+    "music artwork stays on the catalog host, and a cover named at the old address is read as the new one");
+Check(MusicCatalog.ParseRelease("""{"releaseId":"155102851176075264","title":"x","artwork":"https://@apiv2.monochrome.st/default/proxy/mi/1.jpg"}""").Artwork == "https://apiv2.monochrome.st/default/proxy/mi/1.jpg"
+    && MusicCatalog.ParseRelease("""{"releaseId":"155102851176075264","title":"x","artwork":"https://@tracks.monochrome.st/proxy/mi/1.jpg"}""").Artwork == "https://apiv2.monochrome.st/default/proxy/mi/1.jpg",
     "music artwork address is rebuilt without an empty user info");
+foreach (var cover in new[] { "https://apiv2.monochrome.st/proxy/mi/1.jpg", "https://apiv2.monochrome.st/other/proxy/mi/1.jpg", "https://apiv2.monochrome.st/default/proxy/../x.jpg",
+    "https://apiv2.monochrome.st/default/proxy/mi/1.jpg?x=1", "https://tracks.monochrome.st/default/proxy/mi/1.jpg", "http://apiv2.monochrome.st/default/proxy/mi/1.jpg",
+    "https://evil.example/default/proxy/mi/1.jpg", "https://apiv2.monochrome.st/default/proxy/mi/1.svg" })
+    Check(MusicCatalog.CurrentArtwork(cover) is null, "music artwork outside the catalog's proxy path is refused " + cover);
 Check(musicSearch.Releases.Single().Date == new DateTime(2001, 3, 12, 0, 0, 0, DateTimeKind.Utc) && musicSearch.Artists.Single().Image is not null, "music search releases and artists");
 var musicRelease = MusicCatalog.ParseRelease("""
 {"releaseId":"165730834890960896","title":"Box","releaseType":"compilation","artists":[{"artistId":"153542153123926016","name":"Daft Punk"}],
@@ -334,15 +340,23 @@ Reject(() => MusicCatalog.ParseRelease("[]"), "music release must be an object")
 Reject(() => MusicCatalog.ParseArtist("""{"artistId":"1","name":"x"}"""), "music artist with an invalid ID is rejected");
 foreach (var id in new[] { "../x", "1e9", "123", "https://evil.example/1", "155102871061270528/../1", "" }) Reject(() => MusicCatalog.ValidateId(id), "invalid music ID " + id);
 Check(MusicCatalog.ParseApi("")!.AbsoluteUri == MusicCatalog.DefaultApi && MusicCatalog.ParseApi(" https://Mirror.Example.org ")!.AbsoluteUri == "https://mirror.example.org/", "music API address default and normalisation");
-foreach (var api in new[] { "http://tracks.monochrome.st", "https://tracks.monochrome.st:8443", "https://user@tracks.monochrome.st", "https://1.1.1.1", "https://tracks.monochrome.st/api", "https://tracks.monochrome.st/?x=1", "https://localhost", "file:///etc/passwd" })
+Check(MusicCatalog.ParseApi("https://tracks.monochrome.st")!.AbsoluteUri == MusicCatalog.DefaultApi && MusicCatalog.ParseApi("https://tracks.monochrome.st/")!.AbsoluteUri == MusicCatalog.DefaultApi,
+    "the catalog's old address, saved in a setting, means the new default");
+Check(MusicCatalog.ParseApi("https://Mirror.Example.org/api/v2")!.AbsoluteUri == "https://mirror.example.org/api/v2/" && MusicCatalog.ParseApi("https://apiv2.monochrome.st/default")!.AbsoluteUri == MusicCatalog.DefaultApi,
+    "a catalog address may carry a path, which always ends in a slash");
+foreach (var api in new[] { "http://apiv2.monochrome.st/default/", "https://apiv2.monochrome.st:8443/default/", "https://user@apiv2.monochrome.st/default/", "https://1.1.1.1", "https://tracks.monochrome.st/?x=1",
+    "https://localhost", "file:///etc/passwd", "https://mirror.example.org/a%2F..%2Fb/", "https://mirror.example.org/.hidden/", "https://mirror.example.org/a b/", "https://mirror.example.org/a/b/c/d/e/",
+    "https://mirror.example.org/default/#x" })
     Check(MusicCatalog.ParseApi(api) is null, "unsafe music API address rejected " + api);
-Check(MusicCatalog.StreamUri("155102871061270528").AbsoluteUri == "https://tracks.monochrome.st/track/155102871061270528" && SafeHttp.Allowed(MusicCatalog.StreamUri("155102871061270528"), true), "music stream address is a known site");
-Check(!SafeHttp.Allowed(new Uri("http://tracks.monochrome.st/track/155102871061270528"), true) && !SafeHttp.Allowed(new Uri("https://tracks.monochrome.st.evil.example/track/1"), true), "music host match is exact and https only");
+Check(MusicCatalog.StreamUri("155102871061270528").AbsoluteUri == "https://apiv2.monochrome.st/default/track/155102871061270528" && SafeHttp.Allowed(MusicCatalog.StreamUri("155102871061270528"), true), "music stream address is a known site");
+Check(!SafeHttp.Allowed(new Uri("http://apiv2.monochrome.st/default/track/155102871061270528"), true) && !SafeHttp.Allowed(new Uri("https://apiv2.monochrome.st.evil.example/default/track/1"), true)
+    && !SafeHttp.Allowed(new Uri("https://tracks.monochrome.st/track/155102871061270528"), true), "music host match is exact and https only, and the old host is no longer asked");
 foreach (var id in new[] { "dz0", "dz", "DZ1", "dz1234567890123456", "dz-1", "dz1/../2", "xdz1" }) Reject(() => MusicCatalog.ValidateId(id), "invalid Deezer ID " + id);
 Check(MusicCatalog.IsId("dz3135553") && !MusicCatalog.IsMonochrome("dz3135553") && MusicCatalog.IsMonochrome("155102871061270528"), "Deezer IDs sit beside the catalog's own");
 Reject(() => MusicCatalog.StreamUri("dz3135553"), "a Deezer song has no catalog stream of its own");
-Check(MusicCatalog.IsStream(MusicCatalog.StreamUri("155102871061270528")) && !MusicCatalog.IsStream(new Uri("https://tracks.monochrome.st/track/dz1"))
-    && !MusicCatalog.IsStream(new Uri("https://tracks.monochrome.st/track/155102871061270528?x=1")) && !MusicCatalog.IsStream(new Uri("https://evil.example/track/155102871061270528")),
+Check(MusicCatalog.IsStream(MusicCatalog.StreamUri("155102871061270528")) && !MusicCatalog.IsStream(new Uri("https://apiv2.monochrome.st/default/track/dz1"))
+    && !MusicCatalog.IsStream(new Uri("https://apiv2.monochrome.st/default/track/155102871061270528?x=1")) && !MusicCatalog.IsStream(new Uri("https://evil.example/default/track/155102871061270528"))
+    && !MusicCatalog.IsStream(new Uri("https://apiv2.monochrome.st/track/155102871061270528")) && !MusicCatalog.IsStream(new Uri("https://tracks.monochrome.st/track/155102871061270528")),
     "only the catalog's own FLAC address counts as a catalog stream");
 var deezerSearch = Deezer.ParseSearch("""
 {"tracks":{"data":[{"id":3135553,"readable":true,"title":"One <i>More</i> Time","duration":320,"explicit_lyrics":false,"md5_image":"5718f7c81c27e0b2417e2a4c45224f8a",
@@ -572,9 +586,25 @@ Check(MusicAudio.Best(hits.Where(h => h.Id != "JhulBGMA7G4").ToList(), hbfs)?.Id
 Check(MusicAudio.Best([new("x84m3YyO2oU", "Daft Punk - Harder Better Faster Stronger (Live)", "Daft Punk", 225)], hbfs) is null, "a live version is not taken for the studio recording");
 Check(MusicAudio.Best([new("x84m3YyO2oU", "Harder, Better, Faster, Stronger (Live)", "Daft Punk - Topic", 225)], hbfs with { Title = "Harder, Better, Faster, Stronger (Live)" })?.Id == "x84m3YyO2oU",
     "a live recording matches its live upload");
-Check(MusicAudio.Best([new("JhulBGMA7G4", "Harder, Better, Faster, Stronger", "Daft Punk - Topic", 229)], hbfs) is null, "a copy more than 3 s longer is not the same recording");
+Check(MusicAudio.Best([new("JhulBGMA7G4", "Harder, Better, Faster, Stronger", "Daft Punk - Topic", 232)], hbfs) is null
+    && MusicAudio.Best([new("JhulBGMA7G4", "Daft Punk - Harder, Better, Faster, Stronger", "Some Fan", 229)], hbfs) is null
+    && MusicAudio.Best([new("JhulBGMA7G4", "Harder, Better, Faster, Stronger", "Daft Punk - Topic", 230)], hbfs)?.Id == "JhulBGMA7G4",
+    "a copy more than 6 s off is not the same recording, nor someone else's more than 3 s off; the artist's own may be up to 6 s off");
 Check(MusicAudio.Best([new("JhulBGMA7G4", "Something Else", "Daft Punk - Topic", 225)], hbfs) is null, "another song of the same length is not taken");
 Check(MusicAudio.Best([new("K2cYWfq--Nw", "Daft Hands - Harder, Better, Faster, Stronger", "Fr. Eckle Studios", 225)], hbfs) is null, "an upload that names neither the artist nor their channel is not taken");
+Check(MusicAudio.Bare("Where Is My Mind? - 2007 Remaster") == "Where Is My Mind?" && MusicAudio.Bare("Common People - Full Length Version") == "Common People"
+    && MusicAudio.Bare("Help! (Remastered 2009)") == "Help!" && MusicAudio.Bare("Song 2 - 2012 Remaster") == "Song 2" && MusicAudio.Bare("Paint It, Black - Mono Version") == "Paint It, Black"
+    && MusicAudio.Bare("Hurt - Live") == "Hurt - Live" && MusicAudio.Bare("Song (Acoustic Version)") == "Song (Acoustic Version)" && MusicAudio.Bare("One (Remix Edit)") == "One (Remix Edit)"
+    && MusicAudio.Bare("Love Will Tear Us Apart - Pennine Version") == "Love Will Tear Us Apart" && MusicAudio.Bare("Version") == "Version" && MusicAudio.Bare("Demo - 2011 Remaster (Demo)") == "Demo - 2011 Remaster (Demo)",
+    "a title loses its edition (remaster, mono, full length) for YouTube, never a live, acoustic, remix or demo version");
+var mind = hbfs with { Title = "Where Is My Mind? - 2007 Remaster", Artists = [new MusicArtistRef("1", "Pixies")], DurationMs = 229000 };
+Check(MusicAudio.Best([new("N3oCS85HvpY", "Where Is My Mind?", "Pixies - Topic", 229), new("49FB9hhoO6c", "Pixies - Where Is My Mind? (Live)", "Pixies", 228)], mind)?.Id == "N3oCS85HvpY",
+    "a remastered song matches YouTube's copy that does not name the remaster");
+Check(MusicAudio.Best([new("OJ62RzJkYUo", "Where Is My Mind?", "PixiesOfficial", 230), new("Lyrics00001", "Pixies - Where Is My Mind (Lyrics)", "AA MUSIC", 227)], mind with { DurationMs = 234973 })?.Id == "OJ62RzJkYUo",
+    "a remaster 5 s longer than the artist's own upload still finds it");
+Check(MusicAudio.Best([new("49FB9hhoO6c", "Pixies - Where Is My Mind? (Live)", "Pixies", 228)], mind with { Title = "Where Is My Mind? (Live)" })?.Id == "49FB9hhoO6c"
+    && MusicAudio.Best([new("N3oCS85HvpY", "Where Is My Mind?", "Pixies - Topic", 229)], mind with { Title = "Where Is My Mind? (Live)" }) is null,
+    "a live recording needs an upload that says live");
 var ships = hbfs with { Title = "I Saw Three Ships", Artists = [new MusicArtistRef("1", "Shelley Marsh, Stan's Sister")], DurationMs = 61000 };
 Check(MusicAudio.Best([new("Thijstachi0", "I Saw Three Ships | South Park", "Thijstachio", 61), new("ReleaseTop1", "I Saw Three Ships", "Release - Topic", 61)], ships)?.Id == "ReleaseTop1",
     "a song credited to a character plays YouTube's album audio for the release");
@@ -753,10 +783,83 @@ Check(MusicAudio.UseCatalog(null, true, true, false, true) && !MusicAudio.UseCat
     "with YouTube ready, a Monochrome that is not healthy is skipped at once");
 Check(!MusicAudio.UseCatalog(null, true, true, false, false) && !MusicAudio.UseCatalog(null, false, true, false, false) && !MusicAudio.UseCatalog("monochrome", false, true, false, false),
     "Monochrome switched off is never asked for a song");
+Check(!MusicAudio.UseCatalog(null, true, true, false, true, locked: true) && !MusicAudio.UseCatalog(null, false, true, false, true, locked: true)
+    && !MusicAudio.UseCatalog("monochrome", false, true, false, true, locked: true), "Monochrome locked behind its playback check is not asked for a song, with or without YouTube");
+var lockedHealth = new MonochromeHealth(probed: false);
+lockedHealth.Answered(HttpStatusCode.PartialContent);
+Check(lockedHealth.AudioConfirmed && !lockedHealth.AudioLocked && lockedHealth.AudioUsable, "a song that starts from Monochrome confirms its audio");
+lockedHealth.Answered(HttpStatusCode.Unauthorized);
+Check(lockedHealth.AudioLocked && !lockedHealth.AudioConfirmed && !lockedHealth.AudioUsable && lockedHealth.Usable && lockedHealth.LockedUntil > DateTime.UtcNow.AddMinutes(59),
+    "a 401 for a song locks Monochrome's songs for an hour, while its catalog stays usable");
+lockedHealth.Answered(HttpStatusCode.NotFound);
+Check(lockedHealth.AudioLocked, "a missing song says nothing about the lock");
+lockedHealth.Answered(HttpStatusCode.OK);
+Check(!lockedHealth.AudioLocked && lockedHealth.AudioUsable, "a song that starts again lifts the lock");
+lockedHealth.Answered(HttpStatusCode.Forbidden);
+Check(lockedHealth.AudioLocked, "a 403 for a song locks too");
+Check(MusicAudio.Unplayable("Monochrome is switched off", null) == "This song cannot be played right now: Monochrome is switched off. Turning on YouTube under Music in the StreamFin settings lets songs play anyway."
+    && MusicAudio.Unplayable("the music catalog is not answering", "YouTube has no video that matches its title, artist and length")
+        == "This song cannot be played right now: the music catalog is not answering, and YouTube has no video that matches its title, artist and length.",
+    "a song that cannot play says why for each source, and how to turn on YouTube when it is off");
 Check(Plugin.Ordered(["youtube", "nope", "youtube"], "monochrome", "youtube").SequenceEqual(new[] { "youtube", "monochrome" })
     && Plugin.Ordered(null, "monochrome", "youtube").SequenceEqual(new[] { "monochrome", "youtube" }) && Plugin.Ordered(["tidal"], "monochrome").SequenceEqual(new[] { "monochrome" }),
     "a saved source order drops unknown names and duplicates, and missing sources go last");
 Check(new Configuration().MusicPlayOrder.SequenceEqual(new[] { "monochrome", "youtube" }) && new Configuration().MusicSearchOrder[0] == "monochrome", "Monochrome is first by default");
+Check(MusicAudio.Order(null).SequenceEqual(new[] { "monochrome", "arcod", "youtube" }) && MusicAudio.Order(["monochrome", "youtube"]).SequenceEqual(new[] { "monochrome", "arcod", "youtube" })
+    && MusicAudio.Order(["youtube", "monochrome"]).SequenceEqual(new[] { "arcod", "youtube", "monochrome" })
+    && MusicAudio.Order(["youtube", "arcod", "monochrome"]).SequenceEqual(new[] { "youtube", "arcod", "monochrome" }),
+    "an order saved before ARCOD puts it just ahead of YouTube, and a saved place for it is kept");
+Check(!new Configuration().MusicArcod, "ARCOD is off by default");
+Check(MusicAudio.Unplayable("Monochrome is locked", "YouTube did not answer in time", "ARCOD does not have it")
+        == "This song cannot be played right now: Monochrome is locked, ARCOD does not have it, and YouTube did not answer in time."
+    && MusicAudio.Unplayable("Monochrome is locked", null, "ARCOD does not have it")
+        == "This song cannot be played right now: Monochrome is locked, and ARCOD does not have it. Turning on YouTube under Music in the StreamFin settings lets songs play anyway.",
+    "a song that cannot play says why for ARCOD too");
+const string arcodSearch = """
+    {"success":true,"data":{"tracks":{"total":5,"items":[
+      {"id":5120486,"title":"One More Time","version":"Radio Edit","performer":{"name":"Daft Punk"},"isrc":"GBDUW0000050","duration":320,"streamable":true},
+      {"id":1068442,"title":"One More Time","version":null,"performer":{"name":"Daft Punk"},"isrc":"GBDUW0000053","duration":320,"streamable":true,"audio_info":{"replaygain_track_gain":-5.65,"replaygain_track_peak":0.979767}},
+      {"id":9,"title":"One More Time","version":"Live","performer":{"name":"Daft Punk"},"isrc":"GBDUW0000099","duration":321,"streamable":true,"audio_info":{"replaygain_track_gain":900,"replaygain_track_peak":-1}},
+      {"id":7,"title":"One More Time","performer":{"name":"Daft Punk"},"isrc":"gbduw0000053","duration":340,"streamable":true},
+      {"id":8,"title":"One More Time","performer":{"name":"Daft Punk"},"isrc":"GBDUW0000053","duration":321,"streamable":false},
+      {"id":"x","title":"Bad id","duration":1},{"id":3,"title":"No length"},"junk"]}}}
+    """;
+var arcodHits = Arcod.ParseSearch(arcodSearch);
+Check(arcodHits.Count == 5 && arcodHits[0] is { Id: 5120486, Version: "Radio Edit", Artist: "Daft Punk" } && arcodHits[3].Isrc == "GBDUW0000053" && !arcodHits[4].Streamable,
+    "ARCOD's search is read with each song's id, version, artist, ISRC and length, and malformed entries are skipped");
+Check(arcodHits[1].Gain == new ReplayGain(-5.65, null, 0.979767, null) && arcodHits[2].Gain is null && arcodHits[0].Gain is null,
+    "ARCOD's ReplayGain is read from its search, and out of range values are dropped");
+Reject(() => Arcod.ParseSearch("""{"success":false,"error":"nope"}"""), "an ARCOD search in another format is refused");
+var oneMoreTime = new MusicTrack("1", "One More Time", [new MusicArtistRef("a", "Daft Punk")], "r", null, 320_000, "GBDUW0000053", false, null, null);
+Check(Arcod.Pick(arcodHits, oneMoreTime)?.Id == 1068442, "ARCOD's song is the one with the same ISRC and the closest length, never one it cannot stream");
+Check(Arcod.Pick(arcodHits, oneMoreTime with { Isrc = "USIR10211559" }) is null, "a song ARCOD does not list under its ISRC is not matched by name");
+Check(Arcod.Pick(arcodHits, oneMoreTime with { DurationMs = 345_000 })?.Id == 7 && Arcod.Pick(arcodHits, oneMoreTime with { DurationMs = 400_000 }) is null,
+    "the same ISRC is taken up to 10 s apart");
+Check(Arcod.Pick(arcodHits, oneMoreTime with { Isrc = null })?.Id is 5120486 or 1068442 && Arcod.Pick(arcodHits, oneMoreTime with { Isrc = null, Title = "One More Time (Live)" })?.Id == 9
+    && Arcod.Pick(arcodHits, oneMoreTime with { Isrc = null, Artists = [new MusicArtistRef("b", "Someone Else")] }) is null
+    && Arcod.Pick(arcodHits, oneMoreTime with { Isrc = null, DurationMs = 316_000 }) is null,
+    "without an ISRC, ARCOD's song needs the same title, version and artist within 3 s");
+var arcodLink = "https://api.arcod.xyz/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4LljWPRyRxR4v8a_mMXA";
+Check(Arcod.ParseTicket($$"""{"url":"{{arcodLink}}","mimeType":"audio/flac","quality":6,"trackId":"1068442"}""", 1068442) == new Uri(arcodLink)
+    && Arcod.ParseTicket($$"""{"url":"{{arcodLink}}","mimeType":"audio/flac","trackId":1068442}""", 1068442) is not null,
+    "ARCOD's FLAC link for the song asked for is taken");
+foreach (var (json, why) in new[] {
+    ($$"""{"url":"{{arcodLink}}","mimeType":"audio/mpeg","trackId":"1068442"}""", "not FLAC"),
+    ($$"""{"url":"{{arcodLink}}","mimeType":"audio/flac","trackId":"5"}""", "another song"),
+    ("""{"url":"https://evil.example/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4Llj","mimeType":"audio/flac","trackId":"1068442"}""", "another host"),
+    ("""{"url":"http://api.arcod.xyz/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4Llj","mimeType":"audio/flac","trackId":"1068442"}""", "plain http"),
+    ("""{"url":"https://api.arcod.xyz:8443/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4Llj","mimeType":"audio/flac","trackId":"1068442"}""", "another port"),
+    ("""{"url":"https://user@api.arcod.xyz/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4Llj","mimeType":"audio/flac","trackId":"1068442"}""", "user info"),
+    ("""{"url":"https://api.arcod.xyz/v2/download?t=v1.pS8qk7yar5mlO3P1lt4Llj","mimeType":"audio/flac","trackId":"1068442"}""", "another path"),
+    ("""{"url":"https://api.arcod.xyz/v2/stream/play?t=v1.pS8qk7yar5mlO3P1lt4Llj&next=https://evil.example","mimeType":"audio/flac","trackId":"1068442"}""", "an extra parameter"),
+    ("""{"error":"TRACK_UNAVAILABLE"}""", "an error") })
+    Check(Arcod.ParseTicket(json, 1068442) is null, "ARCOD's link is refused with " + why);
+Check(SafeHttp.Allowed(new Uri(arcodLink), true) && SafeHttp.Allowed(Arcod.SearchUri("GBDUW0000053"), false) && !SafeHttp.Allowed(new Uri("https://evil.arcod.xyz/x"), true),
+    "ARCOD's site and stream host are allowed, nothing else under its name");
+Check(Arcod.SearchUri("Daft Punk One & Two?").Query == "?q=Daft%20Punk%20One%20%26%20Two%3F&offset=0" && Arcod.TicketUri(1068442).PathAndQuery == "/api/player/stream/1068442?quality=6",
+    "ARCOD's addresses escape the search and ask for CD quality");
+Check(MusicAudio.SameVersion("One More Time (Radio Edit)", "One More Time") && !MusicAudio.SameVersion("One More Time (Live)", "One More Time"),
+    "an edit is the same version, a live one is not");
 var albumOrder = new[] { "1", "2", "3" }.Select(n => new MusicTrack("15510285117607526" + n, n, [], "155102851176075264", null, 1000, null, false, 1, int.Parse(n))).ToArray();
 Check(MusicPrefetch.Next(albumOrder, albumOrder[0].Id)?.Title == "2" && MusicPrefetch.Next(albumOrder, albumOrder[2].Id) is null && MusicPrefetch.Next(albumOrder, "x") is null,
     "the song after one is the next in its list, and the last song has none");
@@ -873,7 +976,7 @@ var artRoot = Path.Combine(Path.GetTempPath(), "streamfin-art-" + Guid.NewGuid()
 try
 {
     var art = new MusicArtCache(new SafeHttp(), Microsoft.Extensions.Logging.Abstractions.NullLogger<MusicArtCache>.Instance, artRoot);
-    Check(await art.GetAsync("https://tracks.monochrome.st/proxy/x/1.jpg", down: true, default) is null && !Directory.Exists(artRoot),
+    Check(await art.GetAsync("https://apiv2.monochrome.st/default/proxy/x/1.jpg", down: true, default) is null && !Directory.Exists(artRoot),
         "while the catalog is down, a cover not kept is not fetched");
 }
 finally { if (Directory.Exists(artRoot)) Directory.Delete(artRoot, true); }

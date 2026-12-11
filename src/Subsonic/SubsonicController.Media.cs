@@ -193,8 +193,8 @@ public sealed partial class SubsonicController
                 Ct, attempts: 2, outages: true);
             if ((int)response.StatusCode is not (200 or 206 or 416))
             {
-                if (ticket.Source == "youtube") MusicAudio.Failed(ticket);
-                throw new SubsonicError(0, ticket.Lossless ? "The music catalog could not stream this song." : "YouTube could not stream this song.");
+                if (ticket.Source is "youtube" or "arcod") MusicAudio.Failed(ticket);
+                throw new SubsonicError(0, ticket.Source == "arcod" ? "ARCOD could not stream this song." : ticket.Lossless ? "The music catalog could not stream this song." : "YouTube could not stream this song.");
             }
             Response.StatusCode = (int)response.StatusCode;
             Response.ContentType = ticket.ContentType;
